@@ -52,7 +52,7 @@ class ConnectionDialog(QDialog):
         subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
-        self.status = QLabel("Searching…")
+        self.status = QLabel(getattr(manager, "last_status", "Searching…"))
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -144,11 +144,34 @@ class ConnectionDialog(QDialog):
         close.clicked.connect(self.reject)
         footer.addWidget(close)
         layout.addLayout(footer)
+        self._signals_connected = True
         self.devices.currentIndexChanged.connect(self.update_connect_button)
         manager.status.connect(self.status.setText)
         manager.devices.connect(self.show_devices)
         manager.changed.connect(self.refresh_saved)
         self.refresh_saved()
+
+    def _disconnect_manager_signals(self):
+        if not self._signals_connected:
+            return
+        self._signals_connected = False
+        for signal, slot in (
+            (self.manager.status, self.status.setText),
+            (self.manager.devices, self.show_devices),
+            (self.manager.changed, self.refresh_saved),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def done(self, result):
+        self._disconnect_manager_signals()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._disconnect_manager_signals()
+        super().closeEvent(event)
 
     def refresh_saved(self):
         s = self.manager.settings

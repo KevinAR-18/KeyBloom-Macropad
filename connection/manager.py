@@ -33,16 +33,46 @@ def normalize_settings(value):
     }
 
 
+class _WakeupQueue(queue.Queue):
+    """Thread-safe command queue that wakes the worker asyncio loop immediately."""
+
+    def __init__(self):
+        super().__init__()
+        self._loop = None
+        self._event = None
+
+    def bind(self, loop, event):
+        self._loop = loop
+        self._event = event
+        if not self.empty():
+            event.set()
+
+    def unbind(self):
+        self._loop = None
+        self._event = None
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block=block, timeout=timeout)
+        loop = self._loop
+        event = self._event
+        if loop is not None and event is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+
 class ConnectionWorker(QThread):
     event = Signal(str, str, int)  # transport, payload, user selection generation
     connected = Signal(str, str, bool, int)
+    disconnected = Signal(str, str, str, int)  # transport, label, reason, generation
     status = Signal(str)
     devices = Signal(object)
     remembered = Signal(str, str, int)
 
     def __init__(self, settings, serial_settings, parent=None):
         super().__init__(parent)
-        self.commands = queue.Queue()
+        self.commands = _WakeupQueue()
         self.settings = dict(settings)
         self.serial_settings = dict(serial_settings)
         self.stopping = False
@@ -56,6 +86,8 @@ class ConnectionWorker(QThread):
         self.ble_task = self.scan_task = None
         self.client = None
         self.ble_epoch = 0
+        self._ble_cancel_reason = None
+        self._last_usb_activity = 0.0
         self.next_ble = 0
         self.retry = 2
         self.sleeping = False
@@ -96,12 +128,14 @@ class ConnectionWorker(QThread):
         self.usb_ready = False
         self.buffer = b""
 
-    async def cancel_ble(self):
+    async def cancel_ble(self, reason=None):
         self.ble_epoch += 1
+        self._ble_cancel_reason = reason
         if self.ble_task:
             self.ble_task.cancel()
             await asyncio.gather(self.ble_task, return_exceptions=True)
             self.ble_task = None
+        self._ble_cancel_reason = None
         self.client = None
 
     async def scan(self):
@@ -121,6 +155,7 @@ class ConnectionWorker(QThread):
                 self.report(f"Bluetooth scan unavailable: {error}")
 
     async def connect_ble(self, address, epoch):
+        connected_name = ""
         try:
             from bleak import BleakClient, BleakScanner
             if not self.sleeping:
@@ -150,6 +185,7 @@ class ConnectionWorker(QThread):
                 self.sleeping = False
                 self.retry = 2
                 name = device.name or self.settings["name"]
+                connected_name = name
                 self.report_connected("BLE", address, name)
                 self.remembered.emit(address, name, self.generation)
                 self.report(f"BLE Connected — {name}")
@@ -160,9 +196,20 @@ class ConnectionWorker(QThread):
             if not self.usb_ready and not self.sleeping:
                 self.report(f"BLE unavailable / reconnecting: {error}")
         finally:
+            cancel_reason = self._ble_cancel_reason
+            was_connected = bool(connected_name)
             self.client = None
             self.next_ble = time.monotonic() + self.retry
             self.retry = min(30, self.retry * 2)
+            if was_connected and not self.stopping:
+                if self.sleeping:
+                    self.disconnected.emit("BLE", connected_name, "sleep", self.generation)
+                elif cancel_reason == "manual":
+                    self.disconnected.emit("BLE", connected_name, "manual", self.generation)
+                elif cancel_reason in ("usb_handoff", "switch", "stop") or self.usb_ready:
+                    pass
+                else:
+                    self.disconnected.emit("BLE", connected_name, "unexpected", self.generation)
             if not self.stopping and not self.usb_ready and self.sleeping:
                 self.report("Sleeping — click encoder 1 to wake")
 
@@ -171,11 +218,23 @@ class ConnectionWorker(QThread):
         try:
             if self.port is None and now >= self.next_usb:
                 self.next_usb = now + 2
+                auto_detect = self.serial_settings.get("auto_detect", True)
                 preferred = self.serial_settings.get("port", "")
+                if not auto_detect and not preferred:
+                    return
+                if self.failed_ports:
+                    self.failed_ports = {
+                        dev: until for dev, until in self.failed_ports.items() if until > now
+                    }
                 candidates = list(list_ports.comports())
-                if self.serial_settings.get("auto_detect", True):
-                    candidates = [p for p in candidates if _score_port(p, preferred, None) > 0]
-                    candidates.sort(key=lambda p: _score_port(p, preferred, None), reverse=True)
+                if auto_detect:
+                    scored = [
+                        (score, p)
+                        for p in candidates
+                        if (score := _score_port(p, preferred, None)) > 0
+                    ]
+                    scored.sort(key=lambda item: item[0], reverse=True)
+                    candidates = [p for _, p in scored]
                 else:
                     candidates = [p for p in candidates if p.device == preferred]
                 for candidate in candidates:
@@ -194,6 +253,7 @@ class ConnectionWorker(QThread):
                         self.port = port
                         self.session = secrets.token_hex(8)
                         self.opened = now
+                        self._last_usb_activity = now
                         self.ping = 0
                         break
                     except (serial.SerialException, OSError):
@@ -204,7 +264,9 @@ class ConnectionWorker(QThread):
                 self.write_serial(("KB PING " if self.usb_ready else "KB HELLO ") + self.session)
                 self.ping = now
             chunk = self.port.read(min(self.port.in_waiting, 4096))
-            self.buffer += chunk
+            if chunk:
+                self._last_usb_activity = now
+                self.buffer += chunk
             if len(self.buffer) > 8192:
                 raise RuntimeError("Serial buffer exceeded")
             while b"\n" in self.buffer:
@@ -214,7 +276,7 @@ class ConnectionWorker(QThread):
                     self.usb_ready = True
                     self.pong = now
                     self.write_serial(self.power_command())
-                    await self.cancel_ble()
+                    await self.cancel_ble(reason="usb_handoff")
                     self.report(f"USB Connected — {self.port.port}")
                     self.report_connected("USB", self.port.port, self.port.port)
                 elif text == "KB PONG " + self.session:
@@ -225,13 +287,18 @@ class ConnectionWorker(QThread):
                 raise RuntimeError("USB handshake/heartbeat timeout")
         except (serial.SerialException, OSError, RuntimeError) as error:
             was_ready = self.usb_ready
+            port_name = self.port.port if self.port else ""
             self.close_serial()
             if was_ready:
                 self.next_ble = 0
                 self.report(f"USB disconnected — {error}")
+                if not self.stopping:
+                    self.disconnected.emit("USB", port_name, "unexpected", self.generation)
 
     async def monitor(self):
         self.report("Searching for USB / saved BLE device…")
+        wakeup = asyncio.Event()
+        self.commands.bind(asyncio.get_running_loop(), wakeup)
         try:
             while not self.stopping:
                 while not self.commands.empty():
@@ -245,7 +312,11 @@ class ConnectionWorker(QThread):
                                 await self.cancel_ble()
                             self.scan_task = asyncio.create_task(self.scan())
                     elif command == "serial":
+                        was_ready = self.usb_ready
+                        port_name = self.port.port if self.port else ""
                         self.close_serial()
+                        if was_ready and not self.stopping:
+                            self.disconnected.emit("USB", port_name, "manual", self.generation)
                         self.serial_settings = payload
                         self.next_usb = 0
                         self.failed_ports.clear()
@@ -253,8 +324,9 @@ class ConnectionWorker(QThread):
                         payload, generation = payload
                         self.settings = payload
                         if generation != self.generation:
-                            await self.cancel_ble()
+                            cancel_reason = "manual" if not payload["reconnect"] else "switch"
                             self.generation = generation
+                            await self.cancel_ble(reason=cancel_reason)
                             self.sleeping = False
                             self.next_ble = 0
                             self.retry = 2
@@ -275,11 +347,31 @@ class ConnectionWorker(QThread):
                         and (self.scan_task is None or self.scan_task.done())
                         and (self.ble_task is None or self.ble_task.done())):
                     self.ble_task = asyncio.create_task(self.connect_ble(self.settings["address"], self.ble_epoch))
-                await asyncio.sleep(0.01 if self.port else 0.1)
+                wakeup.clear()
+                if not self.commands.empty():
+                    continue
+                if self.port is not None:
+                    active = (not self.usb_ready) or (time.monotonic() - self._last_usb_activity < 2.0)
+                    delay = 0.01 if active else 0.025
+                else:
+                    now = time.monotonic()
+                    deadlines = []
+                    if self.serial_settings.get("auto_detect", True) or self.serial_settings.get("port", ""):
+                        deadlines.append(max(0.05, self.next_usb - now))
+                    if (not self.usb_ready and self.settings["reconnect"] and self.settings["address"]
+                            and (self.scan_task is None or self.scan_task.done())
+                            and (self.ble_task is None or self.ble_task.done())):
+                        deadlines.append(max(0.05, self.next_ble - now))
+                    delay = min(min(deadlines), 2.0) if deadlines else 2.0
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
         finally:
             self.stopping = True
+            self.commands.unbind()
             self.close_serial()
-            await self.cancel_ble()
+            await self.cancel_ble(reason="stop")
             if self.scan_task:
                 self.scan_task.cancel()
                 await asyncio.gather(self.scan_task, return_exceptions=True)
@@ -288,6 +380,7 @@ class ConnectionWorker(QThread):
 class ConnectionManager(QObject):
     event = Signal(str)
     connected = Signal(str, str, str)  # transport, device label, connection kind
+    disconnected = Signal(str, str, str)  # transport, device label, disconnect reason
     status = Signal(str)
     devices = Signal(object)
     changed = Signal()
@@ -297,12 +390,18 @@ class ConnectionManager(QObject):
         self.settings = normalize_settings(settings)
         self.pending_address = ""
         self.generation = 0
+        self.last_status = "Searching…"
         self.worker = ConnectionWorker(self.settings, serial_settings, self)
         self.worker.event.connect(self._event)
         self.worker.connected.connect(self._connected)
-        self.worker.status.connect(self.status)
+        self.worker.disconnected.connect(self._disconnected)
+        self.worker.status.connect(self._on_status)
         self.worker.devices.connect(self.devices)
         self.worker.remembered.connect(self._remember)
+
+    def _on_status(self, text):
+        self.last_status = text
+        self.status.emit(text)
 
     def _event(self, transport, text, generation):
         if transport == "USB" or (generation == self.generation and (self.settings["reconnect"] or self.pending_address)):
@@ -325,6 +424,11 @@ class ConnectionManager(QObject):
                 self.connected.emit(transport, label, "manual")
                 return
         self.connected.emit(transport, label, "reconnect" if reconnected else "auto")
+
+    def _disconnected(self, transport, label, reason, generation):
+        if transport == "BLE" and generation != self.generation:
+            return
+        self.disconnected.emit(transport, label, reason)
 
     def send_settings(self):
         settings = dict(self.settings)
