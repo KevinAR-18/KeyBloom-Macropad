@@ -1,9 +1,0 @@
-<RCC>
-  <qresource prefix="icon">
-    <file>images/bg2.png</file>
-    <file>images/bg3.png</file>
-    <file>images/bg.png</file>
-    <file>images/icon_close.png</file>
-    <file>images/icon_minimize.png</file>
-  </qresource>
-</RCC>
