@@ -13,15 +13,22 @@ import main
 app = QApplication([])
 with patch("main.load_settings", return_value={}), patch("main.save_settings") as save, \
      patch("connection.manager.list_ports.comports", return_value=[]):
-    window = main.MainWindow()
-    actions = window.tray.contextMenu().actions()
-    assert [action.text() for action in actions] == ["Show", "Connection…", "", "KeyBloom v1.2.0", "Exit"]
+    runtime = main.KeyBloomRuntime(app)
+    actions = runtime.tray.contextMenu().actions()
+    assert [action.text() for action in actions] == ["Show", "Connection…", "", "KeyBloom v2.0.0", "Exit"]
     assert actions[2].isSeparator()
     assert not actions[3].isEnabled()
-    window.connection_dialog.show()
+    assert runtime._window is None
+    assert runtime._connection_dialog is None
+
+    window = runtime.show_window()
+    dialog = runtime.open_connection_dialog()
+    assert dialog is not None
+    dialog.close()
     QTimer.singleShot(250, app.quit)
     app.exec()
-    assert not window.connections.worker.isRunning()
+    assert not runtime.connections.worker.isRunning()
     assert save.called
     assert "connection" in save.call_args.args[1]
-print("UI startup, connection dialog, settings save, and worker shutdown passed")
+    window.close()
+print("UI startup, lazy window/dialog, settings save, and worker shutdown passed")

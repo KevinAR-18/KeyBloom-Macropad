@@ -94,10 +94,52 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
         worker.port = FakePort(reply=False)
         worker.usb_ready = True
         worker.pong = time.monotonic() - 4
+        disconnections = []
+        worker.disconnected.connect(lambda *event: disconnections.append(event))
         await worker.check_serial()
         self.assertIsNone(worker.port)
         self.assertFalse(worker.usb_ready)
         self.assertEqual(worker.next_ble, 0)
+        self.assertEqual(disconnections, [("USB", "COM_TEST", "unexpected", 0)])
+
+    async def test_handshake_failure_never_emits_usb_disconnect(self):
+        worker = self.worker()
+        worker.port = FakePort(reply=False)
+        worker.session = "expected"
+        worker.opened = time.monotonic() - 5
+        disconnections = []
+        worker.disconnected.connect(lambda *event: disconnections.append(event))
+        await worker.check_serial()
+        self.assertEqual(disconnections, [])
+
+    async def test_manual_serial_reconfig_emits_usb_manual_disconnect(self):
+        worker = self.worker()
+        worker.port = FakePort(reply=True)
+        worker.usb_ready = True
+        worker.pong = time.monotonic()
+        disconnections = []
+        worker.disconnected.connect(lambda *event: disconnections.append(event))
+        worker.commands.put(("serial", {"auto_detect": False, "port": ""}))
+        worker.commands.put(("stop", None))
+        with patch("connection.manager.list_ports.comports", return_value=[]):
+            await worker.monitor()
+        self.assertEqual(disconnections, [("USB", "COM_TEST", "manual", 0)])
+
+    async def test_stopping_suppresses_usb_disconnect(self):
+        worker = self.worker()
+        worker.port = FakePort(reply=False)
+        worker.usb_ready = True
+        worker.pong = time.monotonic()
+        disconnections = []
+        worker.disconnected.connect(lambda *event: disconnections.append(event))
+        worker.commands.put(("stop", None))
+        await worker.monitor()
+        self.assertEqual(disconnections, [])
+
+    async def test_manual_empty_port_skips_comports_enumeration(self):
+        worker = ConnectionWorker(normalize_settings({}), {"auto_detect": False, "port": ""})
+        with patch("connection.manager.list_ports.comports", side_effect=AssertionError("should not enumerate")):
+            await worker.check_serial()
 
     async def test_busy_port_does_not_prevent_next_candidate(self):
         worker = self.worker()
@@ -168,6 +210,28 @@ class PersistenceTests(unittest.TestCase):
         manager.disconnect_device()
         manager._event("BLE", "BUTTON 1 PRESSED", generation)
         self.assertEqual(events, [])
+
+    def test_disconnection_filtering_and_last_status_cache(self):
+        manager = ConnectionManager({"address": "AA", "reconnect": True}, {"auto_detect": True})
+        received = []
+        manager.disconnected.connect(lambda *event: received.append(event))
+        manager._on_status("BLE Connected — KeyBloom-C3")
+        self.assertEqual(manager.last_status, "BLE Connected — KeyBloom-C3")
+        manager._disconnected("USB", "COM3", "unexpected", 0)
+        manager._disconnected("BLE", "KeyBloom-C3", "unexpected", 0)
+        manager.disconnect_device()
+        # Stale BLE disconnect from previous generation is ignored.
+        manager._disconnected("BLE", "KeyBloom-C3", "unexpected", manager.generation - 1)
+        # Current-generation manual disconnect is forwarded.
+        manager._disconnected("BLE", "KeyBloom-C3", "manual", manager.generation)
+        self.assertEqual(
+            received,
+            [
+                ("USB", "COM3", "unexpected"),
+                ("BLE", "KeyBloom-C3", "unexpected"),
+                ("BLE", "KeyBloom-C3", "manual"),
+            ],
+        )
 
     def test_power_settings_are_bounded_and_ordered(self):
         settings = normalize_settings({"idle_seconds": 9000, "sleep_seconds": "invalid"})
@@ -240,6 +304,91 @@ class BleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connections, [])
         self.assertIsNone(worker.client)
         self.assertGreater(worker.next_ble, time.monotonic())
+
+    async def test_ble_unexpected_sleep_manual_and_usb_handoff_disconnects(self):
+        def make_client_class(ready_event, drop_event):
+            class Client:
+                services = SimpleNamespace(get_service=lambda uuid: object())
+
+                def __init__(self, device, disconnected_callback):
+                    self.disconnect = disconnected_callback
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    self.disconnect(self)
+
+                async def write_gatt_char(self, uuid, data, response):
+                    pass
+
+                async def start_notify(self, uuid, callback):
+                    self.notify = callback
+                    ready_event.set()
+                    if drop_event is not None:
+                        asyncio.create_task(self._wait_drop())
+
+                async def _wait_drop(self):
+                    await drop_event.wait()
+                    self.disconnect(self)
+
+            return Client
+
+        async def find(*args, **kwargs):
+            return SimpleNamespace(name="KeyBloom-C3", address="AA")
+
+        # 1. Unexpected BLE link drop emits "unexpected" once
+        worker = ConnectionWorker(normalize_settings({"address": "AA", "reconnect": True}), {})
+        ready, drop = asyncio.Event(), asyncio.Event()
+        disconnections = []
+        worker.disconnected.connect(lambda *args: disconnections.append(args))
+        with patch("bleak.BleakScanner.find_device_by_address", side_effect=find), \
+             patch("bleak.BleakClient", make_client_class(ready, drop)):
+            task = asyncio.create_task(worker.connect_ble("AA", worker.ble_epoch))
+            await ready.wait()
+            drop.set()
+            await task
+        self.assertEqual(disconnections, [("BLE", "KeyBloom-C3", "unexpected", 0)])
+
+        # 2. BLE deep sleep emits "sleep" once
+        worker = ConnectionWorker(normalize_settings({"address": "AA", "reconnect": True}), {})
+        ready, drop = asyncio.Event(), asyncio.Event()
+        disconnections = []
+        worker.disconnected.connect(lambda *args: disconnections.append(args))
+        with patch("bleak.BleakScanner.find_device_by_address", side_effect=find), \
+             patch("bleak.BleakClient", make_client_class(ready, drop)):
+            task = asyncio.create_task(worker.connect_ble("AA", worker.ble_epoch))
+            await ready.wait()
+            worker.client.notify(None, b"KB SLEEP")
+            drop.set()
+            await task
+        self.assertEqual(disconnections, [("BLE", "KeyBloom-C3", "sleep", 0)])
+
+        # 3. Manual disconnect emits "manual" only when connected; second cancel emits nothing
+        worker = ConnectionWorker(normalize_settings({"address": "AA", "reconnect": True}), {})
+        ready = asyncio.Event()
+        disconnections = []
+        worker.disconnected.connect(lambda *args: disconnections.append(args))
+        with patch("bleak.BleakScanner.find_device_by_address", side_effect=find), \
+             patch("bleak.BleakClient", make_client_class(ready, None)):
+            worker.ble_task = asyncio.create_task(worker.connect_ble("AA", worker.ble_epoch))
+            await ready.wait()
+            worker.generation = 1
+            await worker.cancel_ble(reason="manual")
+            await worker.cancel_ble(reason="manual")
+        self.assertEqual(disconnections, [("BLE", "KeyBloom-C3", "manual", 1)])
+
+        # 4. USB handoff suppresses BLE disconnect toast
+        worker = ConnectionWorker(normalize_settings({"address": "AA", "reconnect": True}), {})
+        ready = asyncio.Event()
+        disconnections = []
+        worker.disconnected.connect(lambda *args: disconnections.append(args))
+        with patch("bleak.BleakScanner.find_device_by_address", side_effect=find), \
+             patch("bleak.BleakClient", make_client_class(ready, None)):
+            worker.ble_task = asyncio.create_task(worker.connect_ble("AA", worker.ble_epoch))
+            await ready.wait()
+            await worker.cancel_ble(reason="usb_handoff")
+        self.assertEqual(disconnections, [])
 
 
 if __name__ == "__main__":
