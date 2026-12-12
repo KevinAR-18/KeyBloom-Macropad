@@ -30,6 +30,7 @@ examplebuildbat.bat
 build/
 dist/
 *.spec
+!KeyBloom.spec
 __pycache__/
 *.pyc
 

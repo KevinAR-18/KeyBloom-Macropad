@@ -2,7 +2,7 @@
 setlocal
 
 set "APP_NAME=KeyBloom"
-set "APP_VERSION=1.2.0"
+set "APP_VERSION=2.0.0"
 if exist "main.py" (
     for /f "tokens=*" %%a in ('findstr /r /c:"^APP_VERSION" main.py') do (
         for /f "tokens=3 delims= " %%v in ("%%a") do (
@@ -10,14 +10,12 @@ if exist "main.py" (
         )
     )
 )
-set "ENTRY_FILE=main.py"
+set "SPEC_FILE=KeyBloom.spec"
 set "DIST_DIR=dist"
 set "BUILD_DIR=build"
 set "TARGET_EXE=%DIST_DIR%\%APP_NAME%.exe"
 set "VENV_PYTHON=.venv\Scripts\python.exe"
 set "ICON_FILE=icon.ico"
-set "ICON_ARG="
-set "ADD_ICON_ARG="
 set "PAUSE_ON_EXIT=1"
 
 if /i "%~1"=="--no-pause" set "PAUSE_ON_EXIT="
@@ -27,8 +25,8 @@ echo Building %APP_NAME% v%APP_VERSION%...
 echo ========================================
 echo.
 
-if not exist "%ENTRY_FILE%" (
-    echo ERROR: Entry file "%ENTRY_FILE%" not found.
+if not exist "%SPEC_FILE%" (
+    echo ERROR: Spec file "%SPEC_FILE%" not found.
     set "EXIT_CODE=1"
     goto :finish
 )
@@ -48,12 +46,6 @@ if errorlevel 1 (
     goto :finish
 )
 
-if exist "%ICON_FILE%" (
-    set "ICON_ARG=--icon=%ICON_FILE%"
-    set "ADD_ICON_ARG=--add-data=%ICON_FILE%;."
-    echo Using icon: %ICON_FILE%
-)
-
 if exist "%BUILD_DIR%" (
     echo Cleaning "%BUILD_DIR%"...
     rmdir /s /q "%BUILD_DIR%"
@@ -71,25 +63,10 @@ if exist "%TARGET_EXE%" (
     goto :finish
 )
 
-echo Running PyInstaller...
+echo Running PyInstaller with %SPEC_FILE%...
 echo.
 
-"%VENV_PYTHON%" -m PyInstaller ^
-  --noconfirm ^
-  --clean ^
-  --onefile ^
-  --windowed ^
-  --name "%APP_NAME%" ^
-  %ICON_ARG% ^
-  %ADD_ICON_ARG% ^
-  --hidden-import=keyboard ^
-  --hidden-import=psutil ^
-  --hidden-import=pycaw.pycaw ^
-  --hidden-import=serial.tools.list_ports ^
-  --hidden-import=comtypes ^
-  --hidden-import=bleak.backends.winrt.client ^
-  --hidden-import=bleak.backends.winrt.scanner ^
-  "%ENTRY_FILE%"
+"%VENV_PYTHON%" -m PyInstaller --noconfirm --clean "%SPEC_FILE%"
 
 if errorlevel 1 (
     echo.
