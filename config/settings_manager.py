@@ -1,6 +1,10 @@
 import json
 import os
 import sys
+from pathlib import Path
+
+from input.actions import ACTION_TYPES, normalize_action
+from input.shortcut_utils import format_shortcut_display, normalize_shortcut
 
 DEFAULT_PROFILE_TITLES = [
     "Custom Title #1",
@@ -12,6 +16,14 @@ DEFAULT_PROFILE_TITLES = [
 SHORTCUT_MODE = "shortcut"
 APPLICATION_MODE = "application"
 APP_NAME = "KeyBloom"
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def asset_path(relative_path: str) -> Path:
+    """Resolve bundled runtime assets in frozen builds or source checkouts."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / relative_path
+    return _PROJECT_ROOT / relative_path
 
 
 def legacy_app_config_path(filename: str) -> str:
@@ -74,8 +86,8 @@ def save_settings(path: str, data: dict):
 
 def collect_profile_names(profile_inputs, defaults=DEFAULT_PROFILE_TITLES):
     names = []
-    for idx, line_edit in enumerate(profile_inputs):
-        text = line_edit.text().strip()
+    for idx, item in enumerate(profile_inputs):
+        text = item.text().strip() if hasattr(item, "text") else str(item or "").strip()
         names.append(text if text else defaults[idx])
     return names
 
@@ -89,15 +101,13 @@ def normalize_profile_entry(entry):
     if isinstance(entry, dict):
         mode = entry.get("mode", SHORTCUT_MODE)
         value = str(entry.get("value", ""))
-        from input.actions import ACTION_TYPES
         if mode not in ACTION_TYPES:
             mode = SHORTCUT_MODE
         if mode == SHORTCUT_MODE:
             value = _normalize_loaded_shortcut(value)
-        from input.actions import normalize_action
         return normalize_action({**entry, "mode": mode, "value": value})
 
-    return {"mode": SHORTCUT_MODE, "value": _normalize_loaded_shortcut(str(entry or ""))}
+    return normalize_action({"mode": SHORTCUT_MODE, "value": _normalize_loaded_shortcut(str(entry or ""))})
 
 
 def _normalize_loaded_shortcut(value: str) -> str:
@@ -106,10 +116,6 @@ def _normalize_loaded_shortcut(value: str) -> str:
     # tokens understood by the keyboard module.
     if not value:
         return value
-    try:
-        from input.shortcut_utils import normalize_shortcut
-    except ImportError:
-        return value
     normalized = normalize_shortcut(value)
     return normalized or value
 
@@ -117,11 +123,17 @@ def _normalize_loaded_shortcut(value: str) -> str:
 def _format_loaded_display(value: str) -> str:
     if not value:
         return value
-    try:
-        from input.shortcut_utils import format_shortcut_display
-    except ImportError:
-        return value
     return format_shortcut_display(value)
+
+
+def _slot_value(slot) -> str:
+    mode = slot.get("mode", SHORTCUT_MODE)
+    if mode != SHORTCUT_MODE:
+        return slot.get("stored_value", "")
+    line_edit = slot.get("line_edit")
+    if line_edit is not None:
+        return line_edit.text().strip()
+    return slot.get("stored_value", "").strip()
 
 
 def collect_profile_mappings(profile_slots):
@@ -132,11 +144,7 @@ def collect_profile_mappings(profile_slots):
                 "mode": slot.get("mode", SHORTCUT_MODE),
                 "label": slot.get("label", ""),
                 "step": slot.get("step", 3),
-                "value": (
-                    slot.get("stored_value", "")
-                    if slot.get("mode") != SHORTCUT_MODE
-                    else slot["line_edit"].text().strip()
-                ),
+                "value": _slot_value(slot),
             }
             for slot in slots
         ]
@@ -153,10 +161,12 @@ def apply_profile_mappings(profile_slots, mappings):
                 slot["stored_value"] = entry["value"]
                 slot["label"] = entry.get("label", "")
                 slot["step"] = entry.get("step", 3)
-                display_value = entry["value"]
-                if entry["mode"] == SHORTCUT_MODE:
-                    display_value = _format_loaded_display(entry["value"])
-                slot["line_edit"].setText(display_value)
+                line_edit = slot.get("line_edit")
+                if line_edit is not None:
+                    display_value = entry["value"]
+                    if entry["mode"] == SHORTCUT_MODE:
+                        display_value = _format_loaded_display(entry["value"])
+                    line_edit.setText(display_value)
 
 
 def set_autostart(enabled: bool, app_name: str, app_path: str):
@@ -168,10 +178,17 @@ def set_autostart(enabled: bool, app_name: str, app_path: str):
     run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_SET_VALUE) as key:
+        access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, access) as key:
+            try:
+                current_value, _ = winreg.QueryValueEx(key, app_name)
+            except FileNotFoundError:
+                current_value = None
+
             if enabled:
-                winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, app_path)
-            else:
+                if current_value != app_path:
+                    winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, app_path)
+            elif current_value is not None:
                 try:
                     winreg.DeleteValue(key, app_name)
                 except FileNotFoundError:
