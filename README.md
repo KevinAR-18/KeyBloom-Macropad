@@ -4,42 +4,45 @@ KeyBloom is a Windows desktop companion for a custom ESP32-C3 macro pad. It prov
 
 ## Features
 
-- 5 configurable profiles
-- 6 slots per profile
-- Keyboard shortcut capture with presets
-- Media key capture support, including fallback for `Fn`-based media keys
-- Application launcher per slot
-- ESP32 serial auto-detection with reconnect retry/backoff
-- USB-priority transport with verified handshake and heartbeat
+- 5 profiles, each with 6 buttons and 2 rotary encoders (left, right, click)
+- Automatic profile switching by active program
+- Separate long-press and double-press actions for buttons and encoder clicks
+- Actions: keyboard shortcut, media, system audio, per-program volume, open app/file/folder, URL, text, multi-step macro, switch profile
+- Main window laid out like the device, lighting up when a physical control is used
+- Light and dark themes, or follow Windows
+- Shortcut recording with presets, including `Fn`-based media keys
+- USB auto-detection with verified handshake, heartbeat, and priority over Bluetooth
 - BLE scan/connect/disconnect/forget inside KeyBloom, with saved-device reconnect
+- Optional standalone Bluetooth keyboard mode that works without the desktop app
 - BLE idle power reduction and encoder-1-only deep-sleep wake
-- System tray mode for background runtime
-- Windows startup integration with start-minimized tray behavior
-- Default startup page always returns to Profile 1
-- Settings stored in `%APPDATA%\KeyBloom\settings.json`
-- Spotify session volume control for the second encoder
-- KiCad PCB files included in the repository
-- ESP32-C3 firmware source included in the repository
+- System tray mode, Windows startup integration, and a single running copy
+- Automatic saving to `%APPDATA%\KeyBloom\settings.json`, with a backup of the previous save
+- KiCad PCB files and ESP32-C3 firmware source included
 
 ## Project Structure
 
 - [main.py](./main.py): application entry point and main runtime logic
-- [keybloom.ui](./keybloom.ui): Qt Designer source file
-- [ui/ui_keybloom.py](./ui/ui_keybloom.py): generated Qt UI file
+- [ui/ui_keybloom.py](./ui/ui_keybloom.py): main window layout
+- [ui/theme.py](./ui/theme.py): light/dark stylesheet shared by all windows
+- [ui/action_editor.py](./ui/action_editor.py): action mapping editor
+- [ui/rotary_preview.py](./ui/rotary_preview.py): rotary encoder widget
 - [ui/preview_button.py](./ui/preview_button.py): custom keycap preview widget
 - [ui/ui_functions.py](./ui/ui_functions.py): borderless window and drag helpers
 - [config/settings_manager.py](./config/settings_manager.py): settings load/save and profile serialization
+- [input/actions.py](./input/actions.py): action types and device event parsing
+- [input/gestures.py](./input/gestures.py): hold-repeat, long press, and double press
+- [input/macro.py](./input/macro.py): multi-step macros
+- [input/hid_map.py](./input/hid_map.py): mapping sent to the device for standalone keyboard mode
 - [input/key_capture.py](./input/key_capture.py): shortcut capture event filter
 - [input/shortcut_utils.py](./input/shortcut_utils.py): shortcut normalization helpers
 - [serial_tools/port_detector.py](./serial_tools/port_detector.py): serial port auto-detection helpers
 - [connection/manager.py](./connection/manager.py): background USB/BLE transport and connection policy
 - [connection/dialog.py](./connection/dialog.py): connection and power settings dialog
+- [utils/foreground.py](./utils/foreground.py): active program detection
+- [utils/single_instance.py](./utils/single_instance.py): prevents a second running copy
 - [utils/date_utils.py](./utils/date_utils.py): clock/date formatting helper
-- [resources.qrc](./resources.qrc): Qt resource manifest
-- [resources_rc.py](./resources_rc.py): generated Qt resource module
 - [build.bat](./build.bat): main PyInstaller build script
 - [KeyBloom.spec](./KeyBloom.spec): PyInstaller spec file
-- [examplebuildbat.bat](./examplebuildbat.bat): simplified build example
 - [PCB_Macropad/Macropad_PCB](./PCB_Macropad/Macropad_PCB): KiCad project for the macro pad PCB
 - [ProgramESP32C3_Macropad/ProgramESP32C3_Macropad.ino](./ProgramESP32C3_Macropad/ProgramESP32C3_Macropad.ino): ESP32-C3 firmware source
 - [bluetooth_test](./bluetooth_test): isolated ESP32-C3 BLE communication prototype for Windows 11
@@ -119,10 +122,11 @@ Upload `ProgramESP32C3_Macropad/ProgramESP32C3_Macropad.ino` with
 **NimBLE-Arduino 2.x** installed. Compilation has been checked with Arduino-ESP32
 **3.3.10**, target `esp32:esp32:esp32c3:CDCOnBoot=cdc` (native USB CDC enabled).
 Choose the board/USB settings matching your actual hardware. Close Serial Monitor
-before connecting KeyBloom. Update both desktop app and firmware together: the old
-serial firmware and BLE test firmware do not implement the production handshake/control protocol.
+before connecting KeyBloom. Firmware from v1.1.0 onward works with this app; older serial
+firmware and the BLE test firmware do not implement the handshake/control protocol.
 
-Open **Settings → USB / Bluetooth Connection…**, or **Connection…** in the tray menu.
+Click the connection status in the main window, **Settings → Connection and power…**, or
+**Connection…** in the tray menu.
 
 1. For USB, enable Auto Detect (or enter the COM port manually). KeyBloom verifies
    the device before selecting USB. An open COM port alone is not sufficient.
@@ -140,21 +144,53 @@ The prototype BLE client must be closed before connecting the desktop app.
 
 ### Custom button and rotary actions
 
-- On any profile page, click **Edit button & rotary actions…** or click a button
-  preview and choose **Edit Action…**.
-- Each profile has 12 mappings: six buttons and left/right/click for each rotary.
-- Available actions: keyboard shortcut, media (play/pause, next, previous, stop),
-  system audio, Spotify volume, open app/file/folder, URL, text, switch profile,
-  and None. Spotify volume steps can be set from 1% to 100%.
-- Text preserves whitespace and is typed into the focused application. Media
-  controls use the Windows media session; they are not Spotify-specific.
-- **Copy/Paste** copies one mapping. The profile selector copies all 12 mappings
-  from another profile. **Export/Import profile** uses a portable JSON file.
-  Imported/copied changes take effect only after **Save**; Cancel discards them.
-- Mappings are saved in the application's settings and restored on restart.
-  Existing button mappings and the original rotary defaults are retained.
-- Firmware currently repeats held buttons; briefly press toggle actions such
-  as Play/Pause and profile switching. Long/double press are not available yet.
+- Click a key for its menu (edit, record a shortcut, choose an application, presets, clear),
+  or click a rotary encoder to edit its left, right, and click actions.
+- **Press**, **Long press** (held for 0.5 seconds), and **Double press** each have their own
+  action. A double press delays the normal press by 0.25 seconds, on that control only.
+- Shortcuts and volume repeat while a button is held, unless it has a long or double press.
+  Other actions run once per press.
+- **App volume** changes one program in the Windows volume mixer. Leave Program empty to
+  follow the active program. The program must already have an audio session.
+- **Text** preserves whitespace and is typed into the focused application.
+- **Media** uses the Windows media session; it is not Spotify-specific.
+- **Copy/Paste** copies one action. The profile selector copies the same group of controls
+  from another profile. **Export/Import profile** uses a JSON file. Changes made in the
+  editor take effect only after **Save Changes**.
+
+A multi-step macro has one step per line and runs from top to bottom, one macro at a time:
+
+```text
+key: Ctrl+C
+wait: 500
+text: Hello\n
+open: https://example.com
+```
+
+`wait` takes 0 to 60000 milliseconds. In `text`, `\n` is a new line, `\t` a tab, and `\\` a backslash.
+
+### Automatic profiles
+
+In **Settings**, enter program names beside a profile (for example `photoshop, figma`) and
+enable automatic switching. The profile changes when one of those programs becomes active.
+Other programs keep the current profile, and a manual choice stays until the active program changes.
+
+### Standalone Bluetooth keyboard
+
+This is off by default and needs firmware 2.1.0. It lets KeyBloom type as a normal Bluetooth
+keyboard whenever the desktop app is not in control of it.
+
+1. Connect USB and open **Connection and power… > Standalone keyboard**.
+2. Choose the profile to store on the device, then enable **Use as a Bluetooth keyboard**.
+   The device restarts.
+3. Pair `KeyBloom-C3` in the Bluetooth settings of the computer or phone.
+
+Only shortcuts, media keys, and system volume work in this mode. Text, macros, applications,
+long press, double press, and profile switching need the desktop app. The stored mapping is
+updated whenever the app is connected over USB.
+
+Pairing uses no PIN because the device has no display. The mode switch, the stored mapping,
+and **Remove all pairings** are accepted over USB only.
 
 ### Power and wake-up behavior
 
@@ -195,6 +231,9 @@ the writable control characteristic `7c3a0003-8f6e-4d4b-a8f3-6f8f9c1b0001`.
 - Graceful release: `KB BYE <session>`.
 - Power configuration: `KB POWER <0|1> <idle_seconds> <sleep_seconds>` over USB or BLE.
 - Before deep sleep: BLE notification `KB SLEEP` (best effort).
+- Press/release events: `KB MODE 1` over USB or BLE; the reply is `KB INFO <version> <keyboard mode 0|1>`.
+  In keyboard mode the app repeats it over BLE every 20 seconds and sends `KB BYE` when it lets go.
+- USB only: `KB HID <0|1>`, `KB KEYS <60 hex digits>`, and `KB UNPAIR`.
 
 Run desktop policy tests and the isolated UI smoke check:
 
@@ -210,21 +249,22 @@ The ESP32-C3 firmware is already included in the repository:
 
 ## Serial Event Format
 
-The app currently reacts to messages such as:
+Firmware 2.1.0 sends press and release events after the app requests them with `KB MODE 1`:
 
 ```text
-BUTTON 1 PRESSED
+BUTTON 1 DOWN
+BUTTON 1 UP
 ENC1 RIGHT
 ENC1 LEFT
-ENC1 BUTTON PRESSED
-ENC2 RIGHT
-ENC2 LEFT
-ENC2 BUTTON PRESSED
-START
+ENC1 BUTTON DOWN
+ENC1 BUTTON UP
 ```
+
+Without that request, and in older firmware, buttons send `BUTTON 1 PRESSED` and
+`ENC1 BUTTON PRESSED`, repeated while held. The app accepts both formats, but long press,
+double press, and standalone keyboard mode need firmware 2.1.0.
 
 ## Notes
 
-- The UI is generated from `keybloom.ui`, but runtime optimizations are handled in Python code.
-- The app is tuned to stay lighter while minimized to tray by reducing unnecessary timers, delayed widget setup, and lazy-loading heavy modules.
-- `requirements.txt` is kept intentionally small to match the runtime dependencies used by the current app.
+- The app stays light while in the tray: windows, dialogs, and heavy modules load only when needed.
+- `requirements.txt` is kept intentionally small to match the runtime dependencies.
