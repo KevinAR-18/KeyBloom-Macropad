@@ -247,12 +247,13 @@ class BleTests(unittest.IsolatedAsyncioTestCase):
             services = SimpleNamespace(get_service=lambda uuid: object())
             def __init__(self, device, disconnected_callback):
                 self.disconnect = disconnected_callback
+                self.writes = []
             async def __aenter__(self):
                 return self
             async def __aexit__(self, *args):
                 self.disconnect(self)
             async def write_gatt_char(self, uuid, data, response):
-                self.power = data
+                self.writes.append(data)
             async def start_notify(self, uuid, callback):
                 self.notify = callback
                 ready.set()
@@ -269,7 +270,7 @@ class BleTests(unittest.IsolatedAsyncioTestCase):
             client = worker.client
             self.assertEqual(saved[0][0], "AA")
             self.assertEqual(connections, [("BLE", "KeyBloom-C3", False, 0)])
-            self.assertEqual(client.power, b"KB POWER 1 60 600")
+            self.assertEqual(client.writes, [b"KB POWER 1 60 600", b"KB MODE 1"])
             client.notify(None, b"BUTTON 2 PRESSED")
             client.notify(None, b"KB SLEEP")
             self.assertTrue(worker.sleeping)

@@ -1,8 +1,10 @@
 """One background event loop owns both transports; Qt only receives ordered events."""
 import asyncio
 import queue
+import re
 import secrets
 import time
+from types import SimpleNamespace
 
 import serial
 from serial.tools import list_ports
@@ -13,6 +15,9 @@ from serial_tools.port_detector import _score_port
 SERVICE_UUID = "7c3a0001-8f6e-4d4b-a8f3-6f8f9c1b0001"
 EVENT_UUID = "7c3a0002-8f6e-4d4b-a8f3-6f8f9c1b0001"
 CONTROL_UUID = "7c3a0003-8f6e-4d4b-a8f3-6f8f9c1b0001"
+MODE_COMMAND = "KB MODE 1"  # asks for DOWN/UP events; firmware before 2.1 ignores it
+MODE_RENEW_SECONDS = 20
+_INFO_RE = re.compile(r"KB INFO (\S+) ([01])")
 
 
 def normalize_settings(value):
@@ -30,6 +35,8 @@ def normalize_settings(value):
         "auto_sleep": bool(value.get("auto_sleep", True)),
         "idle_seconds": idle,
         "sleep_seconds": max(idle + 1, bounded("sleep_seconds", 600, 11, 86400)),
+        "hid": bool(value.get("hid", False)),
+        "hid_profile": str(bounded("hid_profile", 1, 1, 5)),
     }
 
 
@@ -69,6 +76,7 @@ class ConnectionWorker(QThread):
     status = Signal(str)
     devices = Signal(object)
     remembered = Signal(str, str, int)
+    device_info = Signal(str, bool)  # firmware version, standalone keyboard mode
 
     def __init__(self, settings, serial_settings, parent=None):
         super().__init__(parent)
@@ -94,6 +102,7 @@ class ConnectionWorker(QThread):
         self.last_status = ""
         self.generation = 0
         self.successful_connections = set()
+        self.keymap = ""
 
     def report_connected(self, transport, identity, label):
         key = (transport, identity)
@@ -112,6 +121,20 @@ class ConnectionWorker(QThread):
     def power_command(self):
         s = self.settings
         return f"KB POWER {int(s['auto_sleep'])} {s['idle_seconds']} {s['sleep_seconds']}"
+
+    def read_info(self, text):
+        match = _INFO_RE.fullmatch(text)
+        if match:
+            self.settings["hid"] = match.group(2) == "1"
+            self.device_info.emit(match.group(1), self.settings["hid"])
+
+    def send_usb_command(self, text):
+        if not self.usb_ready:
+            return
+        try:
+            self.write_serial(text)
+        except (serial.SerialException, OSError) as error:
+            self.report(f"USB command failed: {error}")
 
     def write_serial(self, text):
         self.port.write((text + "\n").encode("ascii"))
@@ -154,13 +177,46 @@ class ConnectionWorker(QThread):
             if not self.usb_ready:
                 self.report(f"Bluetooth scan unavailable: {error}")
 
+    async def hold_ble(self, client, disconnected):
+        """Wait for the link to drop; in keyboard mode, keep renewing the app's claim."""
+        try:
+            while not disconnected.is_set():
+                await client.write_gatt_char(CONTROL_UUID, MODE_COMMAND.encode(), response=True)
+                try:
+                    await asyncio.wait_for(disconnected.wait(), MODE_RENEW_SECONDS)
+                except asyncio.TimeoutError:
+                    if not self.settings["hid"]:
+                        await disconnected.wait()
+        except asyncio.CancelledError:
+            if self.settings["hid"]:
+                # Windows keeps a paired link open, so hand the keys back explicitly.
+                try:
+                    await asyncio.wait_for(
+                        client.write_gatt_char(CONTROL_UUID, b"KB BYE", response=True), 1
+                    )
+                except Exception:
+                    pass
+            raise
+
+    async def find_ble(self, address):
+        from bleak import BleakScanner
+        from bleak.backends.device import BLEDevice
+
+        device = await BleakScanner.find_device_by_address(address, timeout=5)
+        if device is None and self.settings["hid"]:
+            # Windows may hide advertisements from a keyboard it is already connected to.
+            advertisement = SimpleNamespace(bluetooth_address=int(address.replace(":", ""), 16))
+            details = SimpleNamespace(adv=advertisement, scan=None)
+            device = BLEDevice(address, self.settings["name"], details)
+        return device
+
     async def connect_ble(self, address, epoch):
         connected_name = ""
         try:
-            from bleak import BleakClient, BleakScanner
+            from bleak import BleakClient
             if not self.sleeping:
                 self.report("BLE searching / reconnecting…")
-            device = await BleakScanner.find_device_by_address(address, timeout=5)
+            device = await self.find_ble(address)
             if device is None:
                 raise RuntimeError("Saved device not found; click encoder 1 if sleeping")
             disconnected = asyncio.Event()
@@ -176,6 +232,8 @@ class ConnectionWorker(QThread):
                     if text == "KB SLEEP":
                         self.sleeping = True
                         self.report("Sleeping — click encoder 1 to wake")
+                    elif text.startswith("KB "):
+                        self.read_info(text)
                     elif len(text) <= 80:
                         self.event.emit("BLE", text, self.generation)
                 await client.start_notify(EVENT_UUID, notification)
@@ -189,7 +247,7 @@ class ConnectionWorker(QThread):
                 self.report_connected("BLE", address, name)
                 self.remembered.emit(address, name, self.generation)
                 self.report(f"BLE Connected — {name}")
-                await disconnected.wait()
+                await self.hold_ble(client, disconnected)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -275,12 +333,18 @@ class ConnectionWorker(QThread):
                 if text == "KB READY " + self.session and not self.usb_ready:
                     self.usb_ready = True
                     self.pong = now
+                    self.failed_ports.pop(self.port.port, None)
                     self.write_serial(self.power_command())
+                    self.write_serial(MODE_COMMAND)
+                    if self.keymap:
+                        self.write_serial("KB KEYS " + self.keymap)
                     await self.cancel_ble(reason="usb_handoff")
                     self.report(f"USB Connected — {self.port.port}")
                     self.report_connected("USB", self.port.port, self.port.port)
                 elif text == "KB PONG " + self.session:
                     self.pong = now
+                elif self.usb_ready and text.startswith("KB INFO "):
+                    self.read_info(text)
                 elif self.usb_ready and not text.startswith("KB "):
                     self.event.emit("USB", text, self.generation)
             if (not self.usb_ready and now - self.opened > 4) or (self.usb_ready and now - self.pong > 3):
@@ -320,6 +384,11 @@ class ConnectionWorker(QThread):
                         self.serial_settings = payload
                         self.next_usb = 0
                         self.failed_ports.clear()
+                    elif command == "keymap":
+                        self.keymap = payload
+                        self.send_usb_command("KB KEYS " + payload)
+                    elif command == "usb":
+                        self.send_usb_command(payload)
                     elif command == "settings":
                         payload, generation = payload
                         self.settings = payload
@@ -384,9 +453,13 @@ class ConnectionManager(QObject):
     status = Signal(str)
     devices = Signal(object)
     changed = Signal()
+    firmware_changed = Signal()
 
     def __init__(self, settings, serial_settings, parent=None):
         super().__init__(parent)
+        self.firmware = ""
+        self.usb_connected = False
+        self.keymap = ""
         self.settings = normalize_settings(settings)
         self.pending_address = ""
         self.generation = 0
@@ -398,6 +471,29 @@ class ConnectionManager(QObject):
         self.worker.status.connect(self._on_status)
         self.worker.devices.connect(self.devices)
         self.worker.remembered.connect(self._remember)
+        self.worker.device_info.connect(self._on_device_info)
+
+    @property
+    def is_connected(self):
+        return self.last_status.startswith(("USB Connected", "BLE Connected"))
+
+    def _on_device_info(self, firmware, hid):
+        self.firmware = firmware
+        if self.settings["hid"] != hid:
+            self.settings["hid"] = hid
+            self.changed.emit()
+        self.firmware_changed.emit()
+
+    def set_keymap(self, keymap):
+        if keymap != self.keymap:
+            self.keymap = keymap
+            self.worker.commands.put(("keymap", keymap))
+
+    def set_hid(self, enabled):
+        self.worker.commands.put(("usb", f"KB HID {int(enabled)}"))
+
+    def unpair_all(self):
+        self.worker.commands.put(("usb", "KB UNPAIR"))
 
     def _on_status(self, text):
         self.last_status = text
@@ -417,6 +513,9 @@ class ConnectionManager(QObject):
         self.changed.emit()
 
     def _connected(self, transport, label, reconnected, generation):
+        if transport == "USB":
+            self.usb_connected = True
+            self.firmware_changed.emit()
         if transport == "BLE":
             if generation != self.generation or not (self.settings["reconnect"] or self.pending_address):
                 return
@@ -426,6 +525,10 @@ class ConnectionManager(QObject):
         self.connected.emit(transport, label, "reconnect" if reconnected else "auto")
 
     def _disconnected(self, transport, label, reason, generation):
+        if transport == "USB":
+            self.usb_connected = False
+            self.firmware = ""
+            self.firmware_changed.emit()
         if transport == "BLE" and generation != self.generation:
             return
         self.disconnected.emit(transport, label, reason)

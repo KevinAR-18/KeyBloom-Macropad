@@ -1,9 +1,10 @@
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
-from input.actions import ACTION_TYPES, normalize_action
+from input.actions import ACTION_TYPES, GESTURES, normalize_action
 from input.shortcut_utils import format_shortcut_display, normalize_shortcut
 
 DEFAULT_PROFILE_TITLES = [
@@ -13,6 +14,7 @@ DEFAULT_PROFILE_TITLES = [
     "Custom Title #4",
     "Custom Title #5",
 ]
+OPTIONAL_FIELDS = ("app", *GESTURES)
 SHORTCUT_MODE = "shortcut"
 APPLICATION_MODE = "application"
 APP_NAME = "KeyBloom"
@@ -63,25 +65,45 @@ def legacy_settings_path() -> str:
 def load_settings(path: str):
     # Prefer the AppData file, but still accept a legacy settings file placed
     # next to the script or executable.
-    candidate_paths = [path]
+    candidate_paths = [path, backup_settings_path(path)]
     legacy_path = legacy_settings_path()
     if legacy_path not in candidate_paths:
         candidate_paths.append(legacy_path)
 
-    existing_path = next((candidate for candidate in candidate_paths if os.path.exists(candidate)), None)
-    if not existing_path:
-        return None
+    for candidate in candidate_paths:
+        data = _read_settings(candidate)
+        if data is not None:
+            return data
+    return None
+
+
+def backup_settings_path(path: str) -> str:
+    return f"{path}.bak"
+
+
+def _read_settings(path: str):
     try:
-        with open(existing_path, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError):
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+    except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
 def save_settings(path: str, data: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as file:
+    temp_path = f"{path}.tmp"
+    with open(temp_path, "w", encoding="utf-8") as file:
         json.dump(data, file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    # Never replace a good backup with a damaged settings file.
+    if _read_settings(path) is not None:
+        try:
+            shutil.copyfile(path, backup_settings_path(path))
+        except OSError as error:
+            print(f"[SETTINGS] Backup failed: {error}")
+    os.replace(temp_path, path)
 
 
 def collect_profile_names(profile_inputs, defaults=DEFAULT_PROFILE_TITLES):
@@ -145,6 +167,7 @@ def collect_profile_mappings(profile_slots):
                 "label": slot.get("label", ""),
                 "step": slot.get("step", 3),
                 "value": _slot_value(slot),
+                **{key: slot[key] for key in OPTIONAL_FIELDS if key in slot},
             }
             for slot in slots
         ]
@@ -161,6 +184,10 @@ def apply_profile_mappings(profile_slots, mappings):
                 slot["stored_value"] = entry["value"]
                 slot["label"] = entry.get("label", "")
                 slot["step"] = entry.get("step", 3)
+                for key in OPTIONAL_FIELDS:
+                    slot.pop(key, None)
+                    if key in entry:
+                        slot[key] = entry[key]
                 line_edit = slot.get("line_edit")
                 if line_edit is not None:
                     display_value = entry["value"]
