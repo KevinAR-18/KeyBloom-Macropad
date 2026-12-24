@@ -36,32 +36,40 @@ from config.settings_manager import (
 from connection.manager import ConnectionManager
 from input.actions import (
     ACTION_TYPES,
-    BUTTON_EVENT_RE,
-    ROTARY_EVENT_INDEX,
+    ACTIVE_APP,
+    BUTTON_COUNT,
+    GESTURES,
     default_rotary,
+    describe_action,
+    is_assigned,
     normalize_action,
+    parse_event,
 )
+from input.gestures import ButtonGestures
+from input.hid_map import encode_keymap
+from input.macro import MacroRunner, parse_macro
 from input.shortcut_utils import (
     format_shortcut_display,
     global_event_to_shortcut_text,
     normalize_shortcut,
 )
+from utils.foreground import foreground_process, parse_app_names
+from utils.single_instance import SingleInstance
 
 APP_NAME = "KeyBloom"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 APP_ICON_FILE = "icon.ico"
 START_MINIMIZED_ARG = "--start-minimized"
 PROFILE_IDS = tuple(str(index) for index in range(1, 6))
 PROFILE_LINE_COUNT = 6
 SETTINGS_SAVE_DEBOUNCE_MS = 250
 SPOTIFY_MODE_SESSION = "session"
-SPOTIFY_MISS_CACHE_SECONDS = 2.0
+SPOTIFY_APP = "spotify.exe"
+VOLUME_CACHE_SECONDS = 5.0
+VOLUME_MISS_CACHE_SECONDS = 2.0
+FOREGROUND_POLL_MS = 1000
 CAPTURE_WINDOW_MS = 5000
 
-PREVIEW_TOOLTIP = {
-    SHORTCUT_MODE: "Klik kotak atas lalu pilih Shortcut Keyboard untuk merekam 5 detik.",
-    APPLICATION_MODE: "Klik preview untuk pilih atau ganti aplikasi.",
-}
 SHORTCUT_PRESETS = [
     ("Alt+Tab", "Alt+Tab"),
     ("Win+Left", "Win+Left"),
@@ -151,6 +159,8 @@ class KeyBloomRuntime(QObject):
 
     profile_changed = Signal(str)
     settings_reloaded = Signal()
+    input_seen = Signal(int, str)  # index into INPUT_LABELS, event phase
+    open_requested = Signal(str)  # macros run off-thread; targets open on the GUI thread
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -164,8 +174,12 @@ class KeyBloomRuntime(QObject):
         self._profile_slots = _default_profile_slots()
         self._rotary_mappings = {pid: default_rotary() for pid in PROFILE_IDS}
 
-        self._spotify_volume = None
-        self._spotify_miss_until = 0.0
+        self._theme = "system"
+        self._auto_profile = False
+        self._profile_apps = [""] * len(PROFILE_IDS)
+        self._last_foreground = ""
+
+        self._app_volumes = {}  # program -> (volume interfaces, cache expiry)
         self._keyboard = None
         self._pycaw_interfaces = None
 
@@ -175,6 +189,18 @@ class KeyBloomRuntime(QObject):
         self._settings_save_timer = QTimer(self)
         self._settings_save_timer.setSingleShot(True)
         self._settings_save_timer.timeout.connect(self._save_settings)
+
+        self._gestures = ButtonGestures(self._execute_action, self)
+        self._macros = MacroRunner({
+            "key": self._send_shortcut,
+            "text": self._type_text,
+            "open": self.open_requested.emit,
+        })
+        self.open_requested.connect(self._open_target)
+        self._foreground_timer = QTimer(self)
+        self._foreground_timer.setInterval(FOREGROUND_POLL_MS)
+        self._foreground_timer.timeout.connect(self._check_foreground)
+        QApplication.styleHints().colorSchemeChanged.connect(self._on_color_scheme_changed)
 
         self._setup_tray()
         self._load_settings()
@@ -222,7 +248,10 @@ class KeyBloomRuntime(QObject):
         if self._connection_dialog is None:
             from connection.dialog import ConnectionDialog
 
-            dialog = ConnectionDialog(self.connections, self._window)
+            self.apply_theme()
+            dialog = ConnectionDialog(
+                self.connections, self._window, collect_profile_names(self._profile_names)
+            )
             dialog.setAttribute(Qt.WA_DeleteOnClose, True)
             dialog.destroyed.connect(self._on_connection_dialog_destroyed)
             self._connection_dialog = dialog
@@ -247,6 +276,39 @@ class KeyBloomRuntime(QObject):
             for idx in range(len(PROFILE_IDS))
             for name in (names[idx] if idx < len(names) else "",)
         ]
+
+    def set_theme(self, name: str):
+        self._theme = name
+        self.apply_theme()
+
+    def apply_theme(self):
+        from ui import theme
+
+        theme.apply(QApplication.instance(), self._theme)
+
+    def _on_color_scheme_changed(self, *_args):
+        if "ui.theme" in sys.modules:
+            self.apply_theme()
+
+    def set_auto_profile(self, enabled: bool, apps: list[str]):
+        self._auto_profile = bool(enabled)
+        self._profile_apps = [str(text).strip() for text in apps]
+        self._last_foreground = ""
+        if self._auto_profile and any(self._profile_apps):
+            self._foreground_timer.start()
+        else:
+            self._foreground_timer.stop()
+
+    def _check_foreground(self):
+        program = foreground_process()
+        # Act once per program change, so a manual profile choice is not undone.
+        if not program or program == self._last_foreground:
+            return
+        self._last_foreground = program
+        for pid, text in zip(PROFILE_IDS, self._profile_apps):
+            if program in parse_app_names(text):
+                self.set_current_profile(pid)
+                return
 
     def set_serial_settings(self, auto_detect: bool, port: str):
         self._serial_settings = {"auto_detect": bool(auto_detect), "port": port.strip()}
@@ -284,6 +346,8 @@ class KeyBloomRuntime(QObject):
             self._profile_names = list(DEFAULT_PROFILE_TITLES)
             self._autostart = False
             self._serial_settings = {"auto_detect": True, "port": ""}
+            self._theme = "system"
+            self.set_auto_profile(False, [""] * len(PROFILE_IDS))
             self.settings_reloaded.emit()
             return
 
@@ -308,6 +372,12 @@ class KeyBloomRuntime(QObject):
                 "port": str(serial_settings.get("port", "")).strip(),
             }
             apply_profile_mappings(self._profile_slots, data.get("profiles", {}))
+            self._theme = str(data.get("theme", "system"))
+            auto_profile = data.get("auto_profile", {})
+            apps = [str(text) for text in auto_profile.get("apps", [])][:len(PROFILE_IDS)]
+            self.set_auto_profile(
+                auto_profile.get("enabled", False), apps + [""] * (len(PROFILE_IDS) - len(apps))
+            )
             self._apply_autostart(self._autostart)
         finally:
             self._loading_settings = False
@@ -332,8 +402,24 @@ class KeyBloomRuntime(QObject):
             "spotify": {"mode": SPOTIFY_MODE_SESSION},
             "profiles": collect_profile_mappings(self._profile_slots),
             "rotary_profiles": self._rotary_mappings,
+            "theme": self._theme,
+            "auto_profile": {"enabled": self._auto_profile, "apps": list(self._profile_apps)},
         }
-        save_settings(settings_path(), settings_data)
+        try:
+            save_settings(settings_path(), settings_data)
+        except OSError as error:
+            self.tray.showMessage(
+                f"{APP_NAME} — Settings not saved", str(error), QSystemTrayIcon.Warning, 5000
+            )
+        self._sync_keymap()
+
+    def _sync_keymap(self):
+        """Keep the device's standalone keyboard mapping equal to the chosen profile."""
+        if not hasattr(self, "connections"):
+            return
+        pid = self.connections.settings["hid_profile"]
+        buttons = collect_profile_mappings(self._profile_slots)[pid]
+        self.connections.set_keymap(encode_keymap([*buttons, *self._rotary_mappings[pid]]))
 
     def _schedule_save_settings(self):
         if self._loading_settings:
@@ -351,6 +437,7 @@ class KeyBloomRuntime(QObject):
         self.connections.status.connect(
             lambda text: self.tray.setToolTip(f"{APP_NAME}: {text}"[:127])
         )
+        self._sync_keymap()
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._stop_connections)
@@ -361,6 +448,9 @@ class KeyBloomRuntime(QObject):
             return
         self._connections_stopped = True
         self._settings_save_timer.stop()
+        self._foreground_timer.stop()
+        self._gestures.reset()
+        self._macros.stop()
         if hasattr(self, "connections"):
             self.connections.stop()
         self._save_settings()
@@ -368,36 +458,31 @@ class KeyBloomRuntime(QObject):
             self.tray.hide()
 
     def _show_connection_notification(self, transport, device, kind):
+        self._gestures.reset()
         _show_connection_toast(self.tray, transport, device, kind)
 
     def _show_disconnection_notification(self, transport, device, reason):
+        self._gestures.reset()
         _show_disconnection_toast(self.tray, transport, device, reason)
 
     def _handle_device_event(self, event_text: str, host=None):
-        if event_text == "START":
+        parsed = parse_event(event_text)
+        if parsed is None:
             return
+        index, phase = parsed
+        self.input_seen.emit(index, phase)
+        if phase == "up":
+            self._gestures.up(index)
+        elif phase == "down":
+            self._gestures.down(index, self._input_action(index))
+        else:
+            self._execute_action(self._input_action(index), host=host)
 
-        target = host if host is not None else self
-        button_match = BUTTON_EVENT_RE.fullmatch(event_text)
-        if button_match:
-            self._execute_profile_slot(int(button_match.group(1)), host=target)
-            return
-
-        rotary_index = ROTARY_EVENT_INDEX.get(event_text)
-        if rotary_index is not None:
-            action = self._rotary_mappings[self._current_profile_id][rotary_index]
-            self._execute_action(action, host=target)
-
-    def _execute_profile_slot(self, slot_number: int, host=None):
-        slots = self._profile_slots.get(self._current_profile_id, [])
-        slot_index = slot_number - 1
-        if slot_index < 0 or slot_index >= len(slots):
-            return
-        slot = slots[slot_index]
-        self._execute_action(
-            {**slot, "value": slot.get("stored_value", "")},
-            host=host if host is not None else self,
-        )
+    def _input_action(self, index: int) -> dict:
+        if index >= BUTTON_COUNT:
+            return self._rotary_mappings[self._current_profile_id][index - BUTTON_COUNT]
+        slot = self._profile_slots[self._current_profile_id][index]
+        return {**slot, "value": slot.get("stored_value", "")}
 
     def _execute_action(self, action, host=None):
         target = host if host is not None else self
@@ -410,12 +495,14 @@ class KeyBloomRuntime(QObject):
         elif mode == "url":
             QDesktopServices.openUrl(QUrl.fromUserInput(value.strip()))
         elif mode == "text":
-            keyboard_module = target._get_keyboard_module()
-            if keyboard_module is not None:
-                try:
-                    keyboard_module.write(value)
-                except Exception as error:
-                    print(f"[TEXT] Unable to type text: {error}")
+            self._type_text(value)
+        elif mode == "macro":
+            try:
+                self._macros.run(parse_macro(value))
+            except ValueError as error:
+                print(f"[MACRO] {error}")
+        elif mode == "app_volume":
+            self._control_app_volume(action)
         elif mode == "profile":
             pid = (
                 str(int(self._current_profile_id) % len(PROFILE_IDS) + 1)
@@ -431,6 +518,21 @@ class KeyBloomRuntime(QObject):
             target._send_media_key(value)
         elif mode == SHORTCUT_MODE:
             target._send_shortcut(value)
+
+    def _type_text(self, text: str):
+        keyboard_module = self._get_keyboard_module()
+        if keyboard_module is None:
+            return
+        try:
+            keyboard_module.write(text)
+        except Exception as error:
+            print(f"[TEXT] Unable to type text: {error}")
+
+    def _open_target(self, target: str):
+        if "://" in target:
+            QDesktopServices.openUrl(QUrl(target))
+        else:
+            self._launch_application(target)
 
     def _launch_application(self, target_path: str):
         if not target_path:
@@ -464,53 +566,63 @@ class KeyBloomRuntime(QObject):
             print(f"[SHORTCUT] Invalid media key '{key_name}': {error}")
 
     def _adjust_spotify_volume(self, delta: float):
-        spotify_volume = self._spotify_volume
-        if spotify_volume is not None:
-            try:
-                current_volume = spotify_volume.GetMasterVolume()
-                spotify_volume.SetMasterVolume(
-                    min(max(current_volume + delta, 0.0), 1.0), None
-                )
-                return
-            except Exception:
-                self._spotify_volume = None
+        self._change_app_volume(SPOTIFY_APP, delta)
 
-        spotify_volume = self._get_spotify_volume()
-        if spotify_volume is None:
+    def _control_app_volume(self, action: dict):
+        app = action["app"]
+        if app == ACTIVE_APP:
+            program = foreground_process()
+        else:
+            program = next(iter(parse_app_names(app)), "")
+        if not program:
             return
+        if action["value"] == "mute":
+            self._change_app_volume(program, None)
+        else:
+            sign = 1 if action["value"] == "up" else -1
+            self._change_app_volume(program, sign * action["step"] / 100)
+
+    def _change_app_volume(self, program: str, delta: float | None):
+        """Shift a program's volume by delta, or toggle its mute when delta is None."""
+        volumes = self._get_app_volumes(program)
         try:
-            current_volume = spotify_volume.GetMasterVolume()
-            spotify_volume.SetMasterVolume(
-                min(max(current_volume + delta, 0.0), 1.0), None
-            )
+            if not volumes:
+                return
+            if delta is None:
+                muted = not volumes[0].GetMute()
+                for volume in volumes:
+                    volume.SetMute(muted, None)
+                return
+            level = min(max(volumes[0].GetMasterVolume() + delta, 0.0), 1.0)
+            for volume in volumes:
+                volume.SetMasterVolume(level, None)
         except Exception:
-            self._spotify_volume = None
+            self._app_volumes.pop(program, None)
 
-    def _get_spotify_volume(self):
-        if self._spotify_volume is not None:
-            return self._spotify_volume
-
+    def _get_app_volumes(self, program: str) -> list:
         now = time.monotonic()
-        if now < self._spotify_miss_until:
-            return None
+        cached = self._app_volumes.get(program)
+        if cached is not None and now < cached[1]:
+            return cached[0]
 
         pycaw_interfaces = self._get_pycaw_interfaces()
         if pycaw_interfaces is None:
-            return None
-
+            return []
         audio_utilities, simple_audio_volume = pycaw_interfaces
+        volumes = []
         try:
             for session in audio_utilities.GetAllSessions():
-                process = session.Process
-                if process and process.name().lower() == "spotify.exe":
-                    self._spotify_volume = session._ctl.QueryInterface(simple_audio_volume)
-                    self._spotify_miss_until = 0.0
-                    return self._spotify_volume
-        except Exception:
-            pass
+                try:
+                    if session.Process and session.Process.name().lower() == program:
+                        volumes.append(session._ctl.QueryInterface(simple_audio_volume))
+                except Exception:
+                    continue  # The program closed, or its name is not readable.
+        except Exception as error:
+            print(f"[AUDIO] Unable to list audio sessions: {error}")
 
-        self._spotify_miss_until = now + SPOTIFY_MISS_CACHE_SECONDS
-        return None
+        lifetime = VOLUME_CACHE_SECONDS if volumes else VOLUME_MISS_CACHE_SECONDS
+        self._app_volumes[program] = (volumes, now + lifetime)
+        return volumes
 
     def _get_keyboard_module(self):
         if self._keyboard is None:
@@ -526,7 +638,7 @@ class KeyBloomRuntime(QObject):
             try:
                 pycaw_module = import_module("pycaw.pycaw")
             except ImportError as error:
-                print(f"[SPOTIFY] Pycaw module unavailable: {error}")
+                print(f"[AUDIO] Pycaw module unavailable: {error}")
                 return None
             self._pycaw_interfaces = (
                 pycaw_module.AudioUtilities,
@@ -556,6 +668,7 @@ class MainWindow(QMainWindow):
         self.tray = self.runtime.tray
         self.connections = self.runtime.connections
 
+        self.runtime.apply_theme()
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
         self.setWindowTitle(APP_NAME)
@@ -629,12 +742,14 @@ class MainWindow(QMainWindow):
         self.ui.minimizeAppBtn.clicked.connect(self.minimize_to_tray)
         self.ui.closeAppBtn.clicked.connect(QApplication.quit)
         self.ui.btn_setting.clicked.connect(self._show_settings_page)
-        self.ui.btn_saveload.clicked.connect(self._save_settings)
-        self.ui.btn_savesettings.clicked.connect(self._save_settings)
-        self.ui.editActionsButton.clicked.connect(
-            lambda: self._edit_actions(self._current_profile_id, rotary_only=True)
-        )
+        for number, preview in enumerate(self.ui.rotary_previews):
+            preview.clicked.connect(partial(self._edit_rotary, number))
         self.ui.connectionButton.clicked.connect(self.open_connection_dialog)
+        self.ui.connectionStatus.clicked.connect(self.open_connection_dialog)
+        self.ui.themeChoice.currentIndexChanged.connect(self._on_theme_changed)
+        self.ui.cbAutoProfile.toggled.connect(self._on_auto_profile_changed)
+        for line_edit in self.ui.profile_app_inputs:
+            line_edit.textChanged.connect(self._on_auto_profile_changed)
         self.ui.cbAutostartup.toggled.connect(self._on_autostart_toggled)
         self.ui.cbAutodetect.toggled.connect(self._on_serial_settings_changed)
         self.ui.inputCOM.textChanged.connect(self._on_serial_settings_changed)
@@ -647,6 +762,9 @@ class MainWindow(QMainWindow):
 
         self.runtime.profile_changed.connect(self._on_runtime_profile_changed)
         self.runtime.settings_reloaded.connect(self._sync_from_runtime)
+        self.runtime.input_seen.connect(self._show_input)
+        self.connections.status.connect(self._show_connection_status)
+        self.connections.disconnected.connect(self._release_inputs)
 
     def _sync_from_runtime(self):
         self._syncing_ui = True
@@ -656,6 +774,16 @@ class MainWindow(QMainWindow):
             ):
                 if line_edit.text() != name:
                     line_edit.setText(name)
+            for line_edit, apps in zip(
+                self.ui.profile_app_inputs, self.runtime._profile_apps
+            ):
+                line_edit.setText(apps)
+            self.ui.cbAutoProfile.setChecked(self.runtime._auto_profile)
+            self.ui.themeChoice.setCurrentIndex(
+                max(0, self.ui.themeChoice.findData(self.runtime._theme))
+            )
+            self.runtime.apply_theme()
+            self._show_connection_status(self.connections.last_status)
             self.ui.cbAutostartup.setChecked(self.runtime._autostart)
             self.ui.cbAutodetect.setChecked(
                 bool(self.runtime._serial_settings.get("auto_detect", True))
@@ -675,10 +803,67 @@ class MainWindow(QMainWindow):
         self.runtime.set_profile_names(
             [edit.text() for edit in self.ui.profile_name_inputs]
         )
-        self.ui.profileTitleLabel.setText(
-            self.runtime.profile_title(self._current_profile_id)
+        self._refresh_navigation()
+        self.runtime._schedule_save_settings()
+
+    def _on_theme_changed(self, *_args):
+        if self._syncing_ui:
+            return
+        self.runtime.set_theme(self.ui.themeChoice.currentData())
+        self.runtime._schedule_save_settings()
+
+    def _on_auto_profile_changed(self, *_args):
+        if self._syncing_ui:
+            return
+        self.runtime.set_auto_profile(
+            self.ui.cbAutoProfile.isChecked(),
+            [edit.text() for edit in self.ui.profile_app_inputs],
         )
         self.runtime._schedule_save_settings()
+
+    def _show_connection_status(self, text: str):
+        button = self.ui.connectionStatus
+        button.setText(f"● {text}")
+        connected = self.connections.is_connected
+        if button.property("connected") != connected:
+            button.setProperty("connected", connected)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _show_input(self, index: int, phase: str):
+        """Mirror the physical control on screen."""
+        if index < BUTTON_COUNT:
+            preview = self.ui.slot_previews[index]
+            if phase == "pressed":
+                preview.flash()
+            else:
+                preview.set_held(phase == "down")
+            return
+        number, row = divmod(index - BUTTON_COUNT, 3)
+        rotary = self.ui.rotary_previews[number]
+        if phase == "turn":
+            rotary.turn(row == 1)
+        elif phase == "pressed":
+            rotary.flash()
+        else:
+            rotary.set_pressed(phase == "down")
+
+    def _release_inputs(self, *_args):
+        for preview in self.ui.slot_previews:
+            preview.set_held(False)
+        for rotary in self.ui.rotary_previews:
+            rotary.set_pressed(False)
+
+    def _refresh_navigation(self):
+        on_settings = self.ui.stackedWidget.currentWidget() is self.ui.pageSettings
+        self.ui.btn_setting.setChecked(on_settings)
+        for pid, button in self.ui.profile_buttons.items():
+            title = self.runtime.profile_title(pid)
+            text = button.fontMetrics().elidedText(title, Qt.ElideRight, button.width() - 20)
+            button.setText(text.replace("&", "&&"))
+            button.setToolTip(title)
+            button.setChecked(pid == self._current_profile_id and not on_settings)
+        self.ui.profileTitleLabel.setText(self.runtime.profile_title(self._current_profile_id))
 
     def _on_autostart_toggled(self, checked: bool):
         if self._syncing_ui:
@@ -696,23 +881,29 @@ class MainWindow(QMainWindow):
         self.runtime._schedule_save_settings()
 
     def _on_runtime_profile_changed(self, profile_id: str):
+        # A capture belongs to the profile it started in.
+        self._stop_shortcut_capture()
         self._bind_active_profile(profile_id)
-        if self.ui.stackedWidget.currentWidget() is not self.ui.pageSettings:
-            self.ui.stackedWidget.setCurrentWidget(self.ui.pageProfile)
 
     def _show_profile_page(self, profile_id: str):
         self._stop_shortcut_capture()
         if self.runtime._current_profile_id != profile_id:
             self.runtime._current_profile_id = profile_id
-        self._bind_active_profile(profile_id)
         self.ui.stackedWidget.setCurrentWidget(self.ui.pageProfile)
+        self._bind_active_profile(profile_id)
 
     def _show_settings_page(self):
         self._stop_shortcut_capture()
         self.ui.stackedWidget.setCurrentWidget(self.ui.pageSettings)
+        self._refresh_navigation()
 
     def _bind_active_profile(self, profile_id: str):
-        self.ui.profileTitleLabel.setText(self.runtime.profile_title(profile_id))
+        self._refresh_navigation()
+        names = self.runtime._profile_names
+        rotary = self.runtime._rotary_mappings[profile_id]
+        labels = [describe_action(normalize_action(action), names) for action in rotary]
+        for number, preview in enumerate(self.ui.rotary_previews):
+            preview.set_labels(labels[number * 3:number * 3 + 3])
         slots = self.runtime._profile_slots.get(profile_id, [])
         self._syncing_ui = True
         try:
@@ -726,58 +917,35 @@ class MainWindow(QMainWindow):
 
     def _apply_slot_ui(self, slot_index: int, slot: dict):
         unset_mode, app_mode, keyboard_mode = self._preview_modes
-        mode = slot.get("mode", SHORTCUT_MODE)
+        capturing = self._active_capture_index == slot_index
+        if capturing and slot.get("mode", SHORTCUT_MODE) != SHORTCUT_MODE:
+            # Show an empty field while recording; the real slot changes only on input.
+            slot = {}
+        action = normalize_action({**slot, "value": slot.get("stored_value", "")})
         line = self.ui.slot_line_edits[slot_index]
         preview = self.ui.slot_previews[slot_index]
 
-        if mode not in (SHORTCUT_MODE, APPLICATION_MODE):
-            line.setReadOnly(True)
-            line.setProperty("capture_shortcut", False)
-            line.setPlaceholderText("Click preview to edit action")
-            line.setToolTip("Click preview → Edit Action")
-            preview.setToolTip("Click to edit action")
-            display = slot.get("label") or slot.get("stored_value", "") or ACTION_TYPES[mode]
-            self._set_line_text_silently(line, display)
-            preview.set_mode(keyboard_mode if mode != "none" else unset_mode)
-            self._fit_line_edit_text(slot_index)
-            return
-
-        is_shortcut_mode = mode == SHORTCUT_MODE
-        is_capture_active = is_shortcut_mode and self._active_capture_index == slot_index
-        line.setReadOnly(True)
-        line.setProperty("capture_shortcut", is_capture_active)
-        line.setPlaceholderText(
-            "Pilih Shortcut Keyboard untuk rekam 5 detik..."
-            if is_shortcut_mode
-            else "Nama aplikasi..."
-        )
-
-        if is_shortcut_mode:
-            stored = slot.get("stored_value", "").strip()
-            display = format_shortcut_display(stored) if stored else ""
-            self._set_line_text_silently(line, display)
-            preview_mode = keyboard_mode if stored else unset_mode
-            tooltip = (
-                "Rekam shortcut aktif selama 5 detik."
-                if is_capture_active
-                else PREVIEW_TOOLTIP[SHORTCUT_MODE]
-            )
-            line.setToolTip(tooltip)
+        if capturing:
+            text = format_shortcut_display(action["value"]) if action["value"] else ""
+            tooltip = "Recording for 5 seconds. Press the shortcut now."
         else:
-            stored = slot.get("stored_value", "").strip()
-            if stored:
-                app_name = Path(stored).stem or Path(stored).name
-                self._set_line_text_silently(line, app_name)
-                line.setToolTip(stored)
-            else:
-                self._set_line_text_silently(line, "")
-                line.setToolTip("Klik kotak atas untuk memilih aplikasi atau shortcut file.")
-            preview_mode = app_mode
+            text = describe_action(action, self.runtime._profile_names)
+            details = [f"{ACTION_TYPES[action['mode']]}: {action['value']}"] if text else []
+            for gesture, title in GESTURES.items():
+                if gesture in action:
+                    summary = describe_action(action[gesture], self.runtime._profile_names)
+                    details.append(f"{title}: {summary}")
+            tooltip = "\n".join([*details, "Click the key to edit."])
 
-        preview.set_mode(preview_mode)
-        preview.setToolTip(PREVIEW_TOOLTIP[mode])
-        if slot.get("label"):
-            line.setToolTip(f"{slot['label']} — {slot.get('stored_value', '')}")
+        line.setProperty("capture_shortcut", capturing)
+        line.setPlaceholderText("Press a shortcut…" if capturing else "Not set")
+        line.setToolTip(tooltip)
+        preview.setToolTip(tooltip)
+        self._set_line_text_silently(line, text)
+        if not is_assigned(action):
+            preview.set_mode(unset_mode)
+        else:
+            preview.set_mode(app_mode if action["mode"] == APPLICATION_MODE else keyboard_mode)
         self._fit_line_edit_text(slot_index)
 
     @staticmethod
@@ -829,10 +997,10 @@ class MainWindow(QMainWindow):
 
     def _show_slot_menu(self, slot_index: int):
         menu = QMenu(self)
-        edit_action = menu.addAction("Edit Action… (media, text, URL, profile)")
-        keyboard_action = menu.addAction("Shortcut Keyboard")
-        app_action = menu.addAction("Shortcut App")
-        preset_menu = menu.addMenu("Preset Shortcut")
+        edit_action = menu.addAction("Edit action…")
+        keyboard_action = menu.addAction("Record keyboard shortcut")
+        app_action = menu.addAction("Choose application…")
+        preset_menu = menu.addMenu("Shortcut presets")
         preset_actions = {
             preset_menu.addAction(label): value for label, value in SHORTCUT_PRESETS
         }
@@ -844,31 +1012,20 @@ class MainWindow(QMainWindow):
         if chosen_action is edit_action:
             self._edit_actions(self._current_profile_id, slot_index, rotary_only=False)
         elif chosen_action is keyboard_action:
-            self._set_slot_mode(slot_index, SHORTCUT_MODE, arm_capture=True)
+            self._start_shortcut_capture(slot_index)
         elif chosen_action is app_action:
-            self._set_slot_mode(slot_index, APPLICATION_MODE)
             self._browse_application(slot_index)
         elif chosen_action in preset_actions:
             self._apply_shortcut_preset(slot_index, preset_actions[chosen_action])
         elif chosen_action is clear_action:
             self._clear_slot(slot_index)
 
-    def _set_slot_mode(self, slot_index: int, mode: str, arm_capture: bool = False):
-        slot = self._active_slot(slot_index)
-        previous_mode = slot.get("mode", SHORTCUT_MODE)
-        if self._active_capture_index is not None and self._active_capture_index != slot_index:
-            self._stop_shortcut_capture()
+    @staticmethod
+    def _assign_slot(slot: dict, mode: str, value: str):
+        if slot.get("mode", SHORTCUT_MODE) != mode:
+            slot["label"] = ""
         slot["mode"] = mode
-        if mode == SHORTCUT_MODE and previous_mode == APPLICATION_MODE:
-            slot["stored_value"] = ""
-        elif mode == SHORTCUT_MODE:
-            slot["stored_value"] = self.ui.slot_line_edits[slot_index].text().strip()
-        elif self._active_capture_index == slot_index:
-            self._stop_shortcut_capture()
-        self._apply_slot_ui(slot_index, slot)
-        if mode == SHORTCUT_MODE and arm_capture:
-            self._start_shortcut_capture(slot_index)
-        self.runtime._schedule_save_settings()
+        slot["stored_value"] = value
 
     def _clear_slot(self, slot_index: int):
         if self._active_capture_index == slot_index:
@@ -877,6 +1034,8 @@ class MainWindow(QMainWindow):
         slot["mode"] = SHORTCUT_MODE
         slot["stored_value"] = ""
         slot["label"] = ""
+        for gesture in GESTURES:
+            slot.pop(gesture, None)
         self._apply_slot_ui(slot_index, slot)
         self.runtime._schedule_save_settings()
 
@@ -891,8 +1050,7 @@ class MainWindow(QMainWindow):
             "Applications (*.exe *.bat *.cmd *.lnk);;All Files (*)",
         )
         if file_path:
-            slot["mode"] = APPLICATION_MODE
-            slot["stored_value"] = file_path
+            self._assign_slot(slot, APPLICATION_MODE, file_path)
             self._apply_slot_ui(slot_index, slot)
             self.runtime._schedule_save_settings()
 
@@ -900,12 +1058,12 @@ class MainWindow(QMainWindow):
         if self._active_capture_index == slot_index:
             self._stop_shortcut_capture()
         slot = self._active_slot(slot_index)
-        slot["mode"] = SHORTCUT_MODE
-        slot["stored_value"] = shortcut_text
+        self._assign_slot(slot, SHORTCUT_MODE, shortcut_text)
         self._apply_slot_ui(slot_index, slot)
         self.runtime._schedule_save_settings()
 
     def _start_shortcut_capture(self, slot_index: int):
+        self._stop_shortcut_capture()
         self._active_capture_index = slot_index
         self._key_filter.reset()
         self._start_global_shortcut_capture()
@@ -963,8 +1121,7 @@ class MainWindow(QMainWindow):
             return
         slot_index = self._active_capture_index
         slot = self._active_slot(slot_index)
-        slot["mode"] = SHORTCUT_MODE
-        slot["stored_value"] = shortcut_text
+        self._assign_slot(slot, SHORTCUT_MODE, shortcut_text)
         self._stop_shortcut_capture()
         self.runtime._schedule_save_settings()
 
@@ -972,10 +1129,14 @@ class MainWindow(QMainWindow):
         if self._syncing_ui or self.runtime._loading_settings:
             return
         slot = self._active_slot(slot_index)
-        if slot.get("mode") == SHORTCUT_MODE:
-            slot["stored_value"] = self.ui.slot_line_edits[slot_index].text().strip()
+        if self._active_capture_index == slot_index:
+            text = self.ui.slot_line_edits[slot_index].text().strip()
+            self._assign_slot(slot, SHORTCUT_MODE, text)
         self._apply_slot_ui(slot_index, slot)
         self.runtime._schedule_save_settings()
+
+    def _edit_rotary(self, number: int, row: int):
+        self._edit_actions(self._current_profile_id, number * 3 + row, rotary_only=True)
 
     def _edit_actions(self, pid: str, selected: int = 0, rotary_only: bool = True):
         from ui.action_editor import ActionEditor
@@ -1004,12 +1165,11 @@ class MainWindow(QMainWindow):
                         if rotary_only
                         else collect_profile_mappings(self.runtime._profile_slots)[source]
                     )
-                    editor.actions = [normalize_action(a) for a in entries]
-                    editor.load()
+                    editor.set_actions(entries)
 
             copy_source.activated.connect(copy_profile)
             editor.profile_tools.insertWidget(0, copy_source, 1)
-            editor.inputs.setCurrentRow(selected)
+            editor.show_input(selected)
             if editor.exec() != QDialog.Accepted:
                 return
             if rotary_only:
@@ -1110,10 +1270,16 @@ def main():
     app.setApplicationDisplayName(APP_NAME)
     app.setWindowIcon(app_icon())
     start_minimized = START_MINIMIZED_ARG in sys.argv
+    instance = SingleInstance(parent=app)
+    if not instance.acquire(notify_existing=not start_minimized):
+        sys.exit(0)
     runtime = KeyBloomRuntime(app)
+    instance.show_requested.connect(runtime.show_window)
     if not start_minimized:
         runtime.show_window()
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    instance.release()
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -1,54 +1,26 @@
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
-    QPushButton, QSpinBox, QVBoxLayout, QFrame,
+    QPushButton, QSpinBox, QVBoxLayout, QFrame, QMessageBox, QTabWidget,
 )
+
+from input.actions import INPUT_LABELS
+from input.hid_map import count_keys
 
 
 class ConnectionDialog(QDialog):
-    def __init__(self, manager, parent=None):
+    def __init__(self, manager, parent=None, profile_names=()):
         super().__init__(parent)
         self.manager = manager
         self.setWindowTitle("KeyBloom — Connection")
         self.setMinimumWidth(560)
-        self.resize(620, 680)
         self.setObjectName("connectionDialog")
-        self.setStyleSheet("""
-            QDialog#connectionDialog { background: #f2effc; }
-            QWidget { font-family: 'Segoe UI'; font-size: 13px; color: #2b2545; }
-            QFrame#card { background: white; border: 1px solid #ded7ef; border-radius: 14px; }
-            QLabel { background: transparent; border: none; }
-            QLabel#heading { font-size: 23px; font-weight: 700; }
-            QLabel#sectionTitle { font-size: 17px; font-weight: 600; }
-            QLabel#muted { color: #706584; }
-            QLabel#status { background: #e6e1f4; color: #4b3f8f; padding: 12px;
-                border: 1px solid #d8cfe9; border-radius: 8px; font-weight: 600; }
-            QComboBox, QSpinBox { background: #faf8ff; border: 1px solid #d8cfe9;
-                border-radius: 7px; padding: 8px; selection-background-color: #8e7ab5; }
-            QComboBox:focus, QSpinBox:focus { border-color: #65518f; }
-            QComboBox QAbstractItemView { background: white; color: #2b2545;
-                selection-background-color: #e6e1f4; selection-color: #2b2545; }
-            QCheckBox { background: transparent; spacing: 8px; }
-            QCheckBox::indicator { width: 17px; height: 17px; border-radius: 4px;
-                border: 1px solid #b9a9d4; background: #faf8ff; }
-            QCheckBox::indicator:checked { background: #65518f; border-color: #65518f; }
-            QPushButton { background: #f2effc; border: 1px solid #d8cfe9;
-                border-radius: 7px; padding: 9px 14px; font-weight: 600; }
-            QPushButton:hover { background: #e6e1f4; border-color: #8e7ab5; }
-            QPushButton:pressed { background: #d3caf0; }
-            QPushButton:focus { border-color: #65518f; }
-            QPushButton:disabled { color: #aaa1b8; background: #f8f6fc; }
-            QPushButton#primary { background: #65518f; color: white; border-color: #65518f; }
-            QPushButton#primary:hover { background: #7660a3; }
-            QPushButton#danger { color: #a14e65; background: #fff7fa; border-color: #ead0d9; }
-            QPushButton#danger:hover { background: #f8e6ed; }
-        """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(16)
-        heading = QLabel("Bluetooth Connection")
+        heading = QLabel("Connection")
         heading.setObjectName("heading")
         layout.addWidget(heading)
-        subtitle = QLabel("Connect your KeyBloom wirelessly and manage power settings.")
+        subtitle = QLabel("Bluetooth, power saving, and use without the desktop app.")
         subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
@@ -56,6 +28,8 @@ class ConnectionDialog(QDialog):
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
         device_card = QFrame()
         device_card.setObjectName("card")
         device_layout = QVBoxLayout(device_card)
@@ -98,7 +72,8 @@ class ConnectionDialog(QDialog):
             button.clicked.connect(callback)
             secondary.addWidget(button)
         device_layout.addLayout(secondary)
-        layout.addWidget(device_card)
+        device_layout.addStretch()
+        self.tabs.addTab(device_card, "Bluetooth")
         power_card = QFrame()
         power_card.setObjectName("card")
         power_layout = QVBoxLayout(power_card)
@@ -136,7 +111,9 @@ class ConnectionDialog(QDialog):
         apply.setAutoDefault(False)
         apply.clicked.connect(self.save_power)
         power_layout.addWidget(apply)
-        layout.addWidget(power_card)
+        power_layout.addStretch()
+        self.tabs.addTab(power_card, "Power")
+        self.build_standalone(profile_names)
         footer = QHBoxLayout()
         footer.addStretch()
         close = QPushButton("Close")
@@ -149,7 +126,77 @@ class ConnectionDialog(QDialog):
         manager.status.connect(self.status.setText)
         manager.devices.connect(self.show_devices)
         manager.changed.connect(self.refresh_saved)
+        manager.changed.connect(self.refresh_standalone)
+        manager.firmware_changed.connect(self.refresh_standalone)
         self.refresh_saved()
+        self.refresh_standalone()
+
+    def build_standalone(self, profile_names):
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+        title = QLabel("Standalone Keyboard")
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+        note = QLabel("Lets KeyBloom work as a normal Bluetooth keyboard when this app is not connected "
+                      "to it, including on phones and other computers. Turn it on over USB, then pair "
+                      "KeyBloom in that device's Bluetooth settings.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.hid_enabled = QCheckBox("Use as a Bluetooth keyboard")
+        self.hid_enabled.clicked.connect(self.manager.set_hid)
+        layout.addWidget(self.hid_enabled)
+        form = QFormLayout()
+        self.hid_profile = QComboBox()
+        for number, name in enumerate(profile_names, 1):
+            self.hid_profile.addItem(f"{number}: {name}", str(number))
+        self.hid_profile.setCurrentIndex(
+            self.hid_profile.findData(self.manager.settings["hid_profile"]))
+        self.hid_profile.activated.connect(self.save_hid_profile)
+        form.addRow("Profile on the device", self.hid_profile)
+        layout.addLayout(form)
+        self.hid_summary = QLabel()
+        self.hid_summary.setObjectName("muted")
+        self.hid_summary.setWordWrap(True)
+        layout.addWidget(self.hid_summary)
+        self.unpair = QPushButton("Remove all pairings…")
+        self.unpair.setObjectName("danger")
+        self.unpair.setAutoDefault(False)
+        self.unpair.clicked.connect(self.confirm_unpair)
+        layout.addWidget(self.unpair)
+        layout.addStretch()
+        self.tabs.addTab(card, "Standalone keyboard")
+
+    def refresh_standalone(self):
+        manager = self.manager
+        available = manager.usb_connected and bool(manager.firmware)
+        self.hid_enabled.setEnabled(available)
+        self.hid_enabled.setChecked(manager.settings["hid"])
+        self.unpair.setEnabled(available)
+        if available:
+            state = f"Firmware {manager.firmware}. Changes are sent over USB; KeyBloom restarts when switched."
+        elif manager.usb_connected:
+            state = "This needs firmware 2.1.0 or newer on the device."
+        else:
+            state = "Connect the USB cable to change these settings."
+        self.hid_summary.setText(
+            f"{count_keys(manager.keymap)} of {len(INPUT_LABELS)} controls in this profile work without the app: "
+            f"shortcuts, media keys and system volume.\n{state}")
+
+    def save_hid_profile(self):
+        self.manager.settings["hid_profile"] = self.hid_profile.currentData()
+        self.manager.changed.emit()
+
+    def confirm_unpair(self):
+        answer = QMessageBox.question(
+            self, "Remove all pairings",
+            "Every paired computer and phone must be paired again. Also remove KeyBloom "
+            "from their Bluetooth settings. Continue?")
+        if answer == QMessageBox.Yes:
+            self.manager.unpair_all()
 
     def _disconnect_manager_signals(self):
         if not self._signals_connected:
@@ -159,6 +206,8 @@ class ConnectionDialog(QDialog):
             (self.manager.status, self.status.setText),
             (self.manager.devices, self.show_devices),
             (self.manager.changed, self.refresh_saved),
+            (self.manager.changed, self.refresh_standalone),
+            (self.manager.firmware_changed, self.refresh_standalone),
         ):
             try:
                 signal.disconnect(slot)
