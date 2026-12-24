@@ -148,7 +148,7 @@ print(json.dumps(loaded))
                 # Cached session fast path does not query GetAllSessions at all.
                 fake_vol = Mock()
                 fake_vol.GetMasterVolume.return_value = 0.5
-                runtime._spotify_volume = fake_vol
+                runtime._app_volumes["spotify.exe"] = ([fake_vol], time.monotonic() + 60)
                 runtime._get_pycaw_interfaces = Mock(
                     side_effect=AssertionError("should use cached COM volume directly")
                 )
@@ -156,7 +156,7 @@ print(json.dumps(loaded))
                 fake_vol.SetMasterVolume.assert_called_once()
 
                 # Missing Spotify triggers negative caching so repeated turns skip COM enumeration.
-                runtime._spotify_volume = None
+                runtime._app_volumes.clear()
                 fake_audio = Mock()
                 fake_audio.GetAllSessions.return_value = [
                     SimpleNamespace(Process=SimpleNamespace(name=lambda: "chrome.exe"))

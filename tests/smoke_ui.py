@@ -15,7 +15,7 @@ with patch("main.load_settings", return_value={}), patch("main.save_settings") a
      patch("connection.manager.list_ports.comports", return_value=[]):
     runtime = main.KeyBloomRuntime(app)
     actions = runtime.tray.contextMenu().actions()
-    assert [action.text() for action in actions] == ["Show", "Connection…", "", "KeyBloom v2.0.0", "Exit"]
+    assert [action.text() for action in actions] == ["Show", "Connection…", "", "KeyBloom v2.1.0", "Exit"]
     assert actions[2].isSeparator()
     assert not actions[3].isEnabled()
     assert runtime._window is None

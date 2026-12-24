@@ -9,7 +9,7 @@ from main import APP_VERSION, MainWindow
 
 class TrayNotificationTests(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(APP_VERSION, "2.0.0")
+        self.assertEqual(APP_VERSION, "2.1.0")
 
     def test_connection_messages(self):
         window = SimpleNamespace(tray=Mock())
