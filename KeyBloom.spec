@@ -10,6 +10,9 @@ a = Analysis(
         ('images\\bg2.png', 'images'),
         ('images\\icon_close.png', 'images'),
         ('images\\icon_minimize.png', 'images'),
+        ('images\\icon_check.png', 'images'),
+        ('images\\icon_arrow_down.png', 'images'),
+        ('images\\icon_arrow_up.png', 'images'),
     ],
     hiddenimports=[
         'PySide6.QtCore',
@@ -18,6 +21,8 @@ a = Analysis(
         'ui.ui_keybloom',
         'ui.ui_functions',
         'ui.preview_button',
+        'ui.rotary_preview',
+        'ui.theme',
         'ui.action_editor',
         'connection.dialog',
         'input.key_capture',
