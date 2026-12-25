@@ -252,15 +252,32 @@ class RuntimeTests(unittest.TestCase):
         self.window.ui.slot_line_edits[0].setText("Ctrl+C")
         self.assertEqual(self.window._active_slot(0)["stored_value"], "")
 
-    def test_navigation_shows_active_profile_name(self):
+    def test_custom_name_is_the_page_title(self):
         self.window.ui.profile_name_inputs[1].setText("R&D")
         self.runtime.set_current_profile("2")
-        buttons = self.window.ui.profile_buttons
-        self.assertEqual(buttons["2"].text(), "R&&D")
-        self.assertEqual([pid for pid, b in buttons.items() if b.isChecked()], ["2"])
-        self.window._show_settings_page()
-        self.assertTrue(self.window.ui.btn_setting.isChecked())
-        self.assertFalse(buttons["2"].isChecked())
+        self.assertEqual(self.window.ui.profileTitleLabel.text(), "R&D")
+        self.assertEqual(self.window.ui.profile_buttons["2"].text(), "Profile 2")
+
+    def test_only_buttons_light_up_on_screen(self):
+        preview = self.window.ui.slot_previews[0]
+        self.runtime.input_seen.emit(0, "down")
+        self.assertEqual(preview.pressDepth, 1.0)
+        for index in range(6, 12):
+            self.runtime.input_seen.emit(index, "turn")
+        self.window._release_inputs()
+        self.assertEqual(preview.pressDepth, 0.0)
+
+    def test_save_buttons_save_immediately(self):
+        for button in (self.window.ui.btn_saveload, self.window.ui.btn_savesettings):
+            main.save_settings.reset_mock()
+            button.click()
+            main.save_settings.assert_called_once()
+
+    def test_saved_theme_from_an_earlier_build_is_ignored(self):
+        with patch("main.load_settings", return_value={"theme": "dark"}):
+            self.window._load_settings()
+        self.window._save_settings()
+        self.assertNotIn("theme", main.save_settings.call_args.args[1])
 
 
 class EditorTests(unittest.TestCase):
