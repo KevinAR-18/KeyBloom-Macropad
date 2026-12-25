@@ -21,7 +21,6 @@ a = Analysis(
         'ui.ui_keybloom',
         'ui.ui_functions',
         'ui.preview_button',
-        'ui.rotary_preview',
         'ui.theme',
         'ui.action_editor',
         'connection.dialog',
