@@ -2,6 +2,50 @@
 
 KeyBloom is a Windows desktop companion for a custom ESP32-C3 macro pad. It provides a PySide6-based interface to configure multiple profiles, map each hardware button to a keyboard shortcut or application launcher, and keep the app running in the system tray while listening to serial events from the device.
 
+<p align="center">
+  <img src="docs/hardware/assembled.png" alt="3D render of the assembled KeyBloom macro pad" width="720">
+</p>
+
+## Demo
+
+<p align="center">
+  <img src="docs/screenshots/keybloom-demo.gif" alt="KeyBloom app: keys lighting up, switching profiles, and opening Settings" width="720">
+</p>
+
+## Screenshots
+
+| Profile | Settings |
+| :---: | :---: |
+| ![Profile page](docs/screenshots/profile-productivity.png) | ![Settings page](docs/screenshots/settings.png) |
+
+| Button actions | Rotary actions |
+| :---: | :---: |
+| ![Button action editor](docs/screenshots/editor-buttons.png) | ![Rotary action editor](docs/screenshots/editor-rotary.png) |
+
+<p align="center">
+  <img src="docs/screenshots/connection.png" alt="Connection window" width="420">
+</p>
+
+The app screenshots use sample profiles.
+
+## Hardware
+
+A 75 × 75 mm PCB with an ESP32-C3 SuperMini, six mechanical switches, and two rotary encoders. The images below are 3D renders.
+
+| Top view | Side view |
+| :---: | :---: |
+| ![Top view](docs/hardware/top.png) | ![Side view showing the spacers and base plate](docs/hardware/side.png) |
+
+| Exploded view | Battery and charger |
+| :---: | :---: |
+| ![Exploded view](docs/hardware/exploded.png) | ![Battery, TP4056 charger, power switch, and wiring on the base plate](docs/hardware/inside.png) |
+
+<p align="center">
+  <img src="docs/hardware/pcb-back.png" alt="Artwork on the back of the PCB" width="480">
+</p>
+
+The battery setup (3.7 V 450 mAh Li-Po, TP4056 charger, and power switch) is a hand-wired modification and is not part of the PCB design. If you copy it, keep the power switch off while the ESP32-C3 is plugged into USB, because USB 5 V can otherwise reach the battery through the 5V pin.
+
 ## Features
 
 - 5 profiles, each with 6 buttons and 2 rotary encoders (left, right, click)
