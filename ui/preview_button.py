@@ -50,6 +50,7 @@ class TransparentKeycapPreview(QWidget):
         self._press_anim = None
         self._glow_anim = None
 
+        self.setMinimumSize(115, 130)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -144,19 +145,20 @@ class TransparentKeycapPreview(QWidget):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
 
-            key_rect = self.rect().adjusted(12, 9, -12, -13)
+            outer_rect = self.rect().adjusted(6, 6, -6, -6)
+            key_rect = outer_rect.adjusted(10, 10, -10, -18)
             press_offset = 2 * self._press_depth
             if press_offset:
                 key_rect = key_rect.translated(0, press_offset)
 
-            glow_rect = key_rect.adjusted(-7, -7, 7, 7)
+            glow_rect = key_rect.adjusted(-10, -10, 10, 10)
             glow = self._glow_color
             glow.setAlpha(int(22 + 80 * self._glow_strength))
             if self._press_depth > 0:
                 glow = QColor(_LIGHT_COLOR)
                 glow.setAlpha(int(200 * min(1.0, self._press_depth)))
             painter.setBrush(glow)
-            painter.drawRoundedRect(glow_rect, 21, 21)
+            painter.drawRoundedRect(glow_rect, 24, 24)
 
             painter.setBrush(_SHADOW_COLOR)
             painter.drawRoundedRect(key_rect.translated(0, 4), 18, 18)
@@ -168,7 +170,7 @@ class TransparentKeycapPreview(QWidget):
             painter.setBrush(self._surface_color)
             painter.drawRoundedRect(inner_surface, 12, 12)
 
-            accent_rect = inner_surface.adjusted(8, 6, -8, -inner_surface.height() // 2)
+            accent_rect = inner_surface.adjusted(8, 8, -8, -42)
             accent_path = QPainterPath()
             accent_path.addRoundedRect(accent_rect, 8, 8)
             painter.fillPath(accent_path, _ACCENT_COLOR)
@@ -179,7 +181,7 @@ class TransparentKeycapPreview(QWidget):
             painter.setPen(_INNER_RIM_PEN)
             painter.drawRoundedRect(inner_surface.adjusted(1, 1, -1, -1), 11, 11)
 
-            legend_rect = key_rect.adjusted(12, 4, -12, -4)
+            legend_rect = key_rect.adjusted(12, 8, -12, -18)
             painter.setPen(_LEGEND_COLOR)
             painter.setFont(_TITLE_FONT)
             painter.drawText(legend_rect, Qt.AlignCenter, self._legend)

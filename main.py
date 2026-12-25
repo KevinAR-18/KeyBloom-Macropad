@@ -174,7 +174,6 @@ class KeyBloomRuntime(QObject):
         self._profile_slots = _default_profile_slots()
         self._rotary_mappings = {pid: default_rotary() for pid in PROFILE_IDS}
 
-        self._theme = "system"
         self._auto_profile = False
         self._profile_apps = [""] * len(PROFILE_IDS)
         self._last_foreground = ""
@@ -200,7 +199,6 @@ class KeyBloomRuntime(QObject):
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(FOREGROUND_POLL_MS)
         self._foreground_timer.timeout.connect(self._check_foreground)
-        QApplication.styleHints().colorSchemeChanged.connect(self._on_color_scheme_changed)
 
         self._setup_tray()
         self._load_settings()
@@ -277,18 +275,10 @@ class KeyBloomRuntime(QObject):
             for name in (names[idx] if idx < len(names) else "",)
         ]
 
-    def set_theme(self, name: str):
-        self._theme = name
-        self.apply_theme()
-
     def apply_theme(self):
         from ui import theme
 
-        theme.apply(QApplication.instance(), self._theme)
-
-    def _on_color_scheme_changed(self, *_args):
-        if "ui.theme" in sys.modules:
-            self.apply_theme()
+        theme.apply(QApplication.instance())
 
     def set_auto_profile(self, enabled: bool, apps: list[str]):
         self._auto_profile = bool(enabled)
@@ -346,7 +336,6 @@ class KeyBloomRuntime(QObject):
             self._profile_names = list(DEFAULT_PROFILE_TITLES)
             self._autostart = False
             self._serial_settings = {"auto_detect": True, "port": ""}
-            self._theme = "system"
             self.set_auto_profile(False, [""] * len(PROFILE_IDS))
             self.settings_reloaded.emit()
             return
@@ -372,7 +361,6 @@ class KeyBloomRuntime(QObject):
                 "port": str(serial_settings.get("port", "")).strip(),
             }
             apply_profile_mappings(self._profile_slots, data.get("profiles", {}))
-            self._theme = str(data.get("theme", "system"))
             auto_profile = data.get("auto_profile", {})
             apps = [str(text) for text in auto_profile.get("apps", [])][:len(PROFILE_IDS)]
             self.set_auto_profile(
@@ -402,7 +390,6 @@ class KeyBloomRuntime(QObject):
             "spotify": {"mode": SPOTIFY_MODE_SESSION},
             "profiles": collect_profile_mappings(self._profile_slots),
             "rotary_profiles": self._rotary_mappings,
-            "theme": self._theme,
             "auto_profile": {"enabled": self._auto_profile, "apps": list(self._profile_apps)},
         }
         try:
@@ -742,11 +729,13 @@ class MainWindow(QMainWindow):
         self.ui.minimizeAppBtn.clicked.connect(self.minimize_to_tray)
         self.ui.closeAppBtn.clicked.connect(QApplication.quit)
         self.ui.btn_setting.clicked.connect(self._show_settings_page)
-        for number, preview in enumerate(self.ui.rotary_previews):
-            preview.clicked.connect(partial(self._edit_rotary, number))
+        self.ui.btn_saveload.clicked.connect(self._save_settings)
+        self.ui.btn_savesettings.clicked.connect(self._save_settings)
+        self.ui.editActionsButton.clicked.connect(
+            lambda: self._edit_actions(self._current_profile_id, rotary_only=True)
+        )
         self.ui.connectionButton.clicked.connect(self.open_connection_dialog)
         self.ui.connectionStatus.clicked.connect(self.open_connection_dialog)
-        self.ui.themeChoice.currentIndexChanged.connect(self._on_theme_changed)
         self.ui.cbAutoProfile.toggled.connect(self._on_auto_profile_changed)
         for line_edit in self.ui.profile_app_inputs:
             line_edit.textChanged.connect(self._on_auto_profile_changed)
@@ -774,15 +763,13 @@ class MainWindow(QMainWindow):
             ):
                 if line_edit.text() != name:
                     line_edit.setText(name)
+                    line_edit.setCursorPosition(0)
             for line_edit, apps in zip(
                 self.ui.profile_app_inputs, self.runtime._profile_apps
             ):
                 line_edit.setText(apps)
+                line_edit.setCursorPosition(0)
             self.ui.cbAutoProfile.setChecked(self.runtime._auto_profile)
-            self.ui.themeChoice.setCurrentIndex(
-                max(0, self.ui.themeChoice.findData(self.runtime._theme))
-            )
-            self.runtime.apply_theme()
             self._show_connection_status(self.connections.last_status)
             self.ui.cbAutostartup.setChecked(self.runtime._autostart)
             self.ui.cbAutodetect.setChecked(
@@ -803,13 +790,9 @@ class MainWindow(QMainWindow):
         self.runtime.set_profile_names(
             [edit.text() for edit in self.ui.profile_name_inputs]
         )
-        self._refresh_navigation()
-        self.runtime._schedule_save_settings()
-
-    def _on_theme_changed(self, *_args):
-        if self._syncing_ui:
-            return
-        self.runtime.set_theme(self.ui.themeChoice.currentData())
+        self.ui.profileTitleLabel.setText(
+            self.runtime.profile_title(self._current_profile_id)
+        )
         self.runtime._schedule_save_settings()
 
     def _on_auto_profile_changed(self, *_args):
@@ -831,39 +814,18 @@ class MainWindow(QMainWindow):
             button.style().polish(button)
 
     def _show_input(self, index: int, phase: str):
-        """Mirror the physical control on screen."""
-        if index < BUTTON_COUNT:
-            preview = self.ui.slot_previews[index]
-            if phase == "pressed":
-                preview.flash()
-            else:
-                preview.set_held(phase == "down")
+        """Mirror the physical buttons on screen."""
+        if index >= BUTTON_COUNT:
             return
-        number, row = divmod(index - BUTTON_COUNT, 3)
-        rotary = self.ui.rotary_previews[number]
-        if phase == "turn":
-            rotary.turn(row == 1)
-        elif phase == "pressed":
-            rotary.flash()
+        preview = self.ui.slot_previews[index]
+        if phase == "pressed":
+            preview.flash()
         else:
-            rotary.set_pressed(phase == "down")
+            preview.set_held(phase == "down")
 
     def _release_inputs(self, *_args):
         for preview in self.ui.slot_previews:
             preview.set_held(False)
-        for rotary in self.ui.rotary_previews:
-            rotary.set_pressed(False)
-
-    def _refresh_navigation(self):
-        on_settings = self.ui.stackedWidget.currentWidget() is self.ui.pageSettings
-        self.ui.btn_setting.setChecked(on_settings)
-        for pid, button in self.ui.profile_buttons.items():
-            title = self.runtime.profile_title(pid)
-            text = button.fontMetrics().elidedText(title, Qt.ElideRight, button.width() - 20)
-            button.setText(text.replace("&", "&&"))
-            button.setToolTip(title)
-            button.setChecked(pid == self._current_profile_id and not on_settings)
-        self.ui.profileTitleLabel.setText(self.runtime.profile_title(self._current_profile_id))
 
     def _on_autostart_toggled(self, checked: bool):
         if self._syncing_ui:
@@ -895,15 +857,9 @@ class MainWindow(QMainWindow):
     def _show_settings_page(self):
         self._stop_shortcut_capture()
         self.ui.stackedWidget.setCurrentWidget(self.ui.pageSettings)
-        self._refresh_navigation()
 
     def _bind_active_profile(self, profile_id: str):
-        self._refresh_navigation()
-        names = self.runtime._profile_names
-        rotary = self.runtime._rotary_mappings[profile_id]
-        labels = [describe_action(normalize_action(action), names) for action in rotary]
-        for number, preview in enumerate(self.ui.rotary_previews):
-            preview.set_labels(labels[number * 3:number * 3 + 3])
+        self.ui.profileTitleLabel.setText(self.runtime.profile_title(profile_id))
         slots = self.runtime._profile_slots.get(profile_id, [])
         self._syncing_ui = True
         try:
@@ -1134,9 +1090,6 @@ class MainWindow(QMainWindow):
             self._assign_slot(slot, SHORTCUT_MODE, text)
         self._apply_slot_ui(slot_index, slot)
         self.runtime._schedule_save_settings()
-
-    def _edit_rotary(self, number: int, row: int):
-        self._edit_actions(self._current_profile_id, number * 3 + row, rotary_only=True)
 
     def _edit_actions(self, pid: str, selected: int = 0, rotary_only: bool = True):
         from ui.action_editor import ActionEditor
