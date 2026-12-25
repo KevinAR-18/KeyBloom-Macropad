@@ -726,7 +726,7 @@
 			(uuid "5bffd257-677a-4fab-9df7-1db1965561b1")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/Riset Elektronis/esp32 c3 supermini.step"
+		(model "${KIPRJMOD}/3D_Models/MCU/esp32 c3 supermini.step"
 			(offset
 				(xyz -9 11.5 11)
 			)
@@ -1186,7 +1186,18 @@
 			(uuid "38b797ee-c059-4912-8b55-792efda52146")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/Riset Elektronis/EC11-THT-20F-thread-blue.step"
+		(model "${KIPRJMOD}/3D_Models/Knob/knobs.wrl"
+			(offset
+				(xyz 7.5 -2.5 9.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Encoder/EC11-THT-20F-thread-blue.step"
 			(offset
 				(xyz 7.5 -2.5 0)
 			)
@@ -1602,7 +1613,18 @@
 			(uuid "5117cee5-8ea0-4c04-9a30-03a38ca7c906")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/Riset Elektronis/EC11-THT-20F-thread-blue.step"
+		(model "${KIPRJMOD}/3D_Models/Knob/knobs.wrl"
+			(offset
+				(xyz 7.5 -2.5 9.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Encoder/EC11-THT-20F-thread-blue.step"
 			(offset
 				(xyz 7.5 -2.5 0)
 			)
@@ -1925,7 +1947,18 @@
 			(uuid "33cafd3d-5094-4ed7-9873-dd53fbda19fb")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW5.wrl"
+			(offset
+				(xyz 2.583 -1.51 11.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
@@ -2248,9 +2281,9 @@
 			(uuid "99337ec4-3db8-44a1-b985-55e329a88e55")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/Simple-CherryMX-Keycap.stl"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW3.wrl"
 			(offset
-				(xyz 0 0 0)
+				(xyz 2.583 -1.51 11.5)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -2259,7 +2292,7 @@
 				(xyz 0 0 0)
 			)
 		)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
@@ -2582,7 +2615,18 @@
 			(uuid "788abde4-8c43-4382-9708-cc1a8e22dfb5")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW1.wrl"
+			(offset
+				(xyz 2.583 -1.51 11.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
@@ -2905,7 +2949,18 @@
 			(uuid "baa73eee-140a-4540-b143-c1ee73b401c7")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW6.wrl"
+			(offset
+				(xyz 2.583 -1.51 11.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
@@ -3091,6 +3146,39 @@
 			(uuid "713e9032-bfd7-4d00-9794-d1306337f68c")
 		)
 		(embedded_fonts no)
+		(model "${KIPRJMOD}/3D_Models/Case/spacer_baut_m3.wrl"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Case/alas.wrl"
+			(offset
+				(xyz 33 33 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Case/elektronik.wrl"
+			(offset
+				(xyz 33 33 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
 	)
 	(footprint "silkscreen:cat"
 		(layer "F.Cu")
@@ -27873,6 +27961,17 @@
 			(uuid "e6563e34-28fa-4f64-8b2f-99487fa0b135")
 		)
 		(embedded_fonts no)
+		(model "${KIPRJMOD}/3D_Models/Case/spacer_baut_m3.wrl"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
 	)
 	(footprint "MountingHole:MountingHole_3mm_Pad_Via"
 		(layer "F.Cu")
@@ -28048,6 +28147,17 @@
 			(uuid "2cd6c435-90f5-42f0-9982-59a2a5596280")
 		)
 		(embedded_fonts no)
+		(model "${KIPRJMOD}/3D_Models/Case/spacer_baut_m3.wrl"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
 	)
 	(footprint "MountingHole:MountingHole_3mm_Pad_Via"
 		(layer "F.Cu")
@@ -28223,6 +28333,17 @@
 			(uuid "1fee75e4-f64e-470d-a965-e97dd4e57c69")
 		)
 		(embedded_fonts no)
+		(model "${KIPRJMOD}/3D_Models/Case/spacer_baut_m3.wrl"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
 	)
 	(footprint "AC MechanicalSwtich:SW_Cherry_MX_PCB_1.00u"
 		(layer "F.Cu")
@@ -28535,7 +28656,18 @@
 			(uuid "ae7f5209-7449-4ee7-abcc-4ab39b4f7bf8")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW2.wrl"
+			(offset
+				(xyz 2.583 -1.51 11.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
@@ -28858,7 +28990,18 @@
 			(uuid "e6452853-e66f-40f2-9ce6-9e85e348c6ae")
 		)
 		(embedded_fonts no)
-		(model "D:/#File Kuliah TRIK/Semester 8/KS-9SwitchKS-9H10B045NN-X14-FB/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
+		(model "${KIPRJMOD}/3D_Models/Keycap/keycap-SW4.wrl"
+			(offset
+				(xyz 2.583 -1.51 11.5)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/3D_Models/Switch/KS-9 Switch KS-9H10B045NN-X14-FB.stp"
 			(offset
 				(xyz 86 50 -11.5)
 			)
