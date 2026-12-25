@@ -8,8 +8,7 @@ KeyBloom is a Windows desktop companion for a custom ESP32-C3 macro pad. It prov
 - Automatic profile switching by active program
 - Separate long-press and double-press actions for buttons and encoder clicks
 - Actions: keyboard shortcut, media, system audio, per-program volume, open app/file/folder, URL, text, multi-step macro, switch profile
-- Main window laid out like the device, lighting up when a physical control is used
-- Light and dark themes, or follow Windows
+- On-screen keys that light up when the physical buttons are pressed
 - Shortcut recording with presets, including `Fn`-based media keys
 - USB auto-detection with verified handshake, heartbeat, and priority over Bluetooth
 - BLE scan/connect/disconnect/forget inside KeyBloom, with saved-device reconnect
@@ -23,9 +22,8 @@ KeyBloom is a Windows desktop companion for a custom ESP32-C3 macro pad. It prov
 
 - [main.py](./main.py): application entry point and main runtime logic
 - [ui/ui_keybloom.py](./ui/ui_keybloom.py): main window layout
-- [ui/theme.py](./ui/theme.py): light/dark stylesheet shared by all windows
+- [ui/theme.py](./ui/theme.py): stylesheet shared by dialogs and menus
 - [ui/action_editor.py](./ui/action_editor.py): action mapping editor
-- [ui/rotary_preview.py](./ui/rotary_preview.py): rotary encoder widget
 - [ui/preview_button.py](./ui/preview_button.py): custom keycap preview widget
 - [ui/ui_functions.py](./ui/ui_functions.py): borderless window and drag helpers
 - [config/settings_manager.py](./config/settings_manager.py): settings load/save and profile serialization
@@ -125,7 +123,7 @@ Choose the board/USB settings matching your actual hardware. Close Serial Monito
 before connecting KeyBloom. Firmware from v1.1.0 onward works with this app; older serial
 firmware and the BLE test firmware do not implement the handshake/control protocol.
 
-Click the connection status in the main window, **Settings → Connection and power…**, or
+Click the connection status in the main window, **Settings → USB / Bluetooth Connection…**, or
 **Connection…** in the tray menu.
 
 1. For USB, enable Auto Detect (or enter the COM port manually). KeyBloom verifies
@@ -145,7 +143,7 @@ The prototype BLE client must be closed before connecting the desktop app.
 ### Custom button and rotary actions
 
 - Click a key for its menu (edit, record a shortcut, choose an application, presets, clear),
-  or click a rotary encoder to edit its left, right, and click actions.
+  or **Edit Rotary Actions…** to edit the left, right, and click actions of both encoders.
 - **Press**, **Long press** (held for 0.5 seconds), and **Double press** each have their own
   action. A double press delays the normal press by 0.25 seconds, on that control only.
 - Shortcuts and volume repeat while a button is held, unless it has a long or double press.
@@ -172,7 +170,7 @@ open: https://example.com
 ### Automatic profiles
 
 In **Settings**, enter program names beside a profile (for example `photoshop, figma`) and
-enable automatic switching. The profile changes when one of those programs becomes active.
+enable **Auto Switch Profile by Program**. The profile changes when one of those programs becomes active.
 Other programs keep the current profile, and a manual choice stays until the active program changes.
 
 ### Standalone Bluetooth keyboard
@@ -180,7 +178,7 @@ Other programs keep the current profile, and a manual choice stays until the act
 This is off by default and needs firmware 2.1.0. It lets KeyBloom type as a normal Bluetooth
 keyboard whenever the desktop app is not in control of it.
 
-1. Connect USB and open **Connection and power… > Standalone keyboard**.
+1. Connect USB and open **USB / Bluetooth Connection… > Standalone keyboard**.
 2. Choose the profile to store on the device, then enable **Use as a Bluetooth keyboard**.
    The device restarts.
 3. Pair `KeyBloom-C3` in the Bluetooth settings of the computer or phone.

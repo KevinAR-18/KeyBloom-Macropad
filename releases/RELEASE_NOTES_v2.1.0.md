@@ -2,7 +2,7 @@
 
 ## Highlights
 
-KeyBloom v2.1.0 adds long press, double press, macros, per-program volume, automatic profiles, and an optional standalone Bluetooth keyboard mode. The main window now follows the physical layout of the device, and new firmware makes buttons and encoders more responsive and reliable.
+KeyBloom v2.1.0 adds long press, double press, macros, per-program volume, automatic profiles, and an optional standalone Bluetooth keyboard mode. New firmware makes buttons and encoders more responsive and reliable.
 
 ## New Features
 
@@ -14,12 +14,10 @@ KeyBloom v2.1.0 adds long press, double press, macros, per-program volume, autom
 
 ## Interface
 
-- The main window matches the device: encoders at the top, buttons 1-2-3 above 4-5-6. Controls light up when used on the device.
-- Both encoders and their actions are visible on the profile page. Click one to edit it.
-- Profile buttons show your custom names and highlight the active profile.
-- Connection status is always visible in the main window.
-- Light and dark themes across all windows, with an option to follow Windows.
-- Changes save automatically. The Save and Load button has been removed.
+- The main window keeps its familiar layout and colors.
+- On-screen keys light up when the buttons are pressed on the device.
+- Connection status is always visible in the bottom bar. Click it to open the connection window.
+- Changes save automatically. The save buttons still save immediately.
 - All interface text is now in English.
 
 ## Fixes
